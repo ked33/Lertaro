@@ -11,10 +11,8 @@ using Lertaro.PluginSdk.Abstractions.Plugins;
 using SearchWindowType = Lertaro.PluginSdk.Abstractions.SearchWindowType;
 namespace Lertaro.App.ViewModels.Search.Dispatch;
 
-// Owns query-token parsing and search dispatch for the full search window's SearchViewModel --
-// extracted into its own class (composition, not a partial class) purely to keep SearchViewModel.cs
-// under the repo's per-file line limit.
-internal sealed class SearchQueryDispatchController
+// Parses query tokens and dispatches searches for the full window's SearchViewModel.
+internal sealed class SearchQueryDispatchController : IDisposable
 {
     // The full window has no favorite-only rows, but an indexed favorite must still get the same
     // favorite band the quick window gives it. Paths are normalized the way the ladder compares them.
@@ -51,7 +49,7 @@ internal sealed class SearchQueryDispatchController
     private readonly Action<int> _setReceivedCount;
     private readonly Action<IReadOnlyList<AppSearchResult>, bool> _updateSidebarCounts;
     private readonly Action<IReadOnlyList<AppSearchResult>> _replaceSidebarCounts;
-    private readonly Func<bool> _isTypeFilterSelected;
+    private readonly Action? _onResultsSettled;
     // bool: whether this render extends what is already on screen (a later paint of a search still
     // streaming) rather than replacing it with a different result set.
     // int: index of the first row this render changed -- everything before it is already correct on
@@ -60,6 +58,7 @@ internal sealed class SearchQueryDispatchController
 
     private readonly SearchFilterSession _filterSession;
     private IReadOnlyList<string> _queryTokens = Array.Empty<string>();
+    private CancellationTokenSource? _tokenBatchCts;
 
     // Bumped per query so an append that lands after the user typed again cannot paint stale rows.
     private int _contentAppendGeneration;
@@ -90,8 +89,8 @@ internal sealed class SearchQueryDispatchController
         Action<IReadOnlyList<AppSearchResult>, bool> updateSidebarCounts,
         Action<IReadOnlyList<AppSearchResult>> replaceSidebarCounts,
         Action<bool, int> applyFiltersAndRender,
-        Func<bool> isTypeFilterSelected,
-        SearchFilterSession filterSession)
+        SearchFilterSession filterSession,
+        Action? onResultsSettled = null)
     {
         _filterSession = filterSession;
         _searchEngine = searchEngine;
@@ -105,11 +104,12 @@ internal sealed class SearchQueryDispatchController
         _updateSidebarCounts = updateSidebarCounts;
         _replaceSidebarCounts = replaceSidebarCounts;
         _applyFiltersAndRender = applyFiltersAndRender;
-        _isTypeFilterSelected = isTypeFilterSelected;
+        _onResultsSettled = onResultsSettled;
     }
 
     public void OnAdvancedQueryChanged(string query)
     {
+        _tokenBatchCts?.Cancel();
         var globalPrefixChar = GetGlobalTokenPrefixChar();
         var strippedTrailing = SearchQuerySortParser.Strip(query, out var tokens, globalPrefixChar);
         _queryTokens = _filterSession.WithTokens(tokens);
@@ -165,27 +165,16 @@ internal sealed class SearchQueryDispatchController
         // once. Built here rather than on the first mapper call because the content append has to reach it
         // even when the file search never answers. See StreamingResultAccumulator.
         var rankRules = ExclusionRuleSet.From(UserSettings.Load());
+        SearchPerf.Log($"[rules] build={SearchPerf.BuildFlavor} priority={rankRules.PriorityPathRuleCount}/{rankRules.PriorityGlobRuleCount}/{rankRules.PriorityRegexRuleCount} excluded={rankRules.ExcludedRootCount}/{rankRules.IgnoredGlobCount}/{rankRules.IgnoredRegexCount}");
         var accumulator = new StreamingResultAccumulator(cleanQuery);
         var rankContextApplied = false;
         _accumulator = accumulator;
         _searchSettled = false;
 
-        // Content-style file providers (e.g. ContentSearch's "cs " hits) answer from their own database, and
-        // building the rows means one row per hit. Started alongside the file search rather than during the
-        // settled render so it overlaps it instead of extending it, and so the UI thread never waits on it:
-        // when it ran inside the final render, a large content index held the one thread every window's
-        // paint, status callback and cancellation runs on -- the app stopped answering input and could not
-        // even be cancelled out of it.
-        //
-        // Deferred to the search's own debounce tick, though NOT run here: this method fires for every
-        // keystroke, and the walk these providers do is the most expensive part of the query. Asking once
-        // per settled query is the difference between one scan and one per character typed.
-        //
-        // Not created for a file-filter scope: the scope says the folders it configures are the whole result
-        // domain, so its rows would be dropped again. Nor for a query carrying a :token -- that render path
-        // never merges them either. Whether a TYPE filter is active is deliberately NOT checked here: that is
-        // UI-thread state, and waiting to read it is exactly what blocked the render above. It is checked
-        // where the rows land instead.
+        // Start content-provider work on the debounced search tick alongside file search, off the UI
+        // thread. Render results as they arrive. Skip providers for file-filter scopes and tokenized
+        // queries, whose render paths do not merge these rows. Apply active type filters when results
+        // reach the UI instead of blocking the worker to read UI state.
         var wantsContentRows = scopeDirective == null && _queryTokens.Count == 0;
         var queryGeneration = Interlocked.Increment(ref _contentAppendGeneration);
         void StartContentRowAppend()
@@ -197,6 +186,7 @@ internal sealed class SearchQueryDispatchController
                     rows => AppendContentRows(rows, queryGeneration)));
         }
 
+        _setIsSearching(true);
         _searchEngine.QueueSearch(
             cleanQuery,
             searchScope: null,
@@ -209,7 +199,7 @@ internal sealed class SearchQueryDispatchController
             // SearchResultMapper.BuildQuickResults (the quick/inline windows) re-sorts by rank before
             // building rows; the accumulator does the same thing incrementally, merging each new arrival
             // into the ranking rather than redoing it.
-            resultMapper: (fileResults, _) =>
+            resultMapper: (fileResults, _, token) =>
             {
                 if (fileResults == null)
                     return new List<AppSearchResult>();
@@ -230,7 +220,7 @@ internal sealed class SearchQueryDispatchController
                         query: cleanQuery));
                     rankContextApplied = true;
                 }
-                return accumulator.AbsorbBatch(fileResults);
+                return accumulator.AbsorbBatch(fileResults, token);
             },
             searching => _setIsSearching(searching),
             (results, status, final) =>
@@ -246,14 +236,18 @@ internal sealed class SearchQueryDispatchController
                 // synthetic "Empty" placeholder in exactly one case (a final render that found nothing),
                 // so on every other paint this filter used to duplicate the entire row list -- megabytes
                 // onto the large object heap, on the UI thread, once per paint -- to remove nothing.
+                var existsStart = SearchPerf.Start();
                 var filteredResults = results.Exists(r => r.IsEmptyResult)
                     ? results.FindAll(r => !r.IsEmptyResult)
                     : results;
+                var existsMs = SearchPerf.Ms(existsStart);
                 var extendsContent = rendersSoFar++ > 0;
+                var countsStart = SearchPerf.Start();
                 if (final)
                     _replaceSidebarCounts(filteredResults);
                 else
                     _updateSidebarCounts(accumulator.LastBatchRows, false);
+                var countsMs = SearchPerf.Ms(countsStart);
                 // Token providers (e.g. the built-in ":[SCMA]"/".ext"/"::expr" sort+filter+match
                 // plugin) render via a follow-up ApplyFiltersAndRender inside
                 // RefreshAfterTokenDispatchAsync instead of the call below -- a provider with no
@@ -263,18 +257,11 @@ internal sealed class SearchQueryDispatchController
                 // would then immediately clobber its filtered result with the unfiltered one.
                 if (_queryTokens.Count > 0)
                 {
-                    // Copied because this outlives the render: the accumulator hands back one buffer it
-                    // reuses on the next paint, which is safe for a synchronous consumer and not for one
-                    // that awaits.
-                    //
-                    // The SAME copy has to become _allResults. RefreshAfterTokenDispatchAsync decides
-                    // whether its result is still wanted by comparing the snapshot it was handed against
-                    // _allResults BY REFERENCE, so handing it a copy while _allResults kept the original
-                    // made that check fail every single time and silently discard every token dispatch --
-                    // tokens in this window quietly stopped doing anything at all.
-                    var snapshot = new List<AppSearchResult>(filteredResults);
+                    // The accumulator publishes a stable snapshot. Keep that same reference for the
+                    // token dispatch's stale-result check, including across an await.
+                    var snapshot = filteredResults;
                     _setAllResults(snapshot, false);
-                    _ = RefreshAfterTokenDispatchAsync(snapshot, _queryTokens, extendsContent);
+                    _ = RefreshAfterTokenDispatchAsync(snapshot, _queryTokens, extendsContent, cleanQuery);
                 }
                 else
                 {
@@ -282,8 +269,10 @@ internal sealed class SearchQueryDispatchController
                     // survive every later paint instead of being reordered away by the next one -- which is
                     // what lets them show up the moment their provider answers rather than only once the
                     // whole file search has settled.
+                    var applyStart = SearchPerf.Start();
                     _setAllResults(filteredResults, accumulator.ContentPrefixCount > 0);
                     _applyFiltersAndRender(extendsContent, accumulator.FirstChangedIndex);
+                    SearchPerf.Log($"[dispatch] final={final} rows={filteredResults.Count} exists={existsMs:F0}ms counts={countsMs:F0}ms apply={SearchPerf.Ms(applyStart):F0}ms");
                 }
                 if (final)
                 {
@@ -291,6 +280,8 @@ internal sealed class SearchQueryDispatchController
                     // itself. See ScheduleContentRowAppend.
                     _searchSettled = true;
                     _setIsSearching(false);
+                    if (_queryTokens.Count == 0)
+                        _onResultsSettled?.Invoke();
                 }
             },
             () => _serviceStatus.CheckServiceStatusOnStartup(),
@@ -415,9 +406,8 @@ internal sealed class SearchQueryDispatchController
     /// them up only at the settled render is what made a slow file search delay content hits by however
     /// long it took.
     ///
-    /// A selected TYPE filter drops them -- a type filter means "exactly this type", and these rows are
-    /// outside that contract. That check can only be made on the UI thread, which is why this lands here
-    /// rather than on the thread doing the walking.
+    /// Keep content rows even while a type is selected. The view hides them until the filter is cleared;
+    /// discarding arrivals here would make that transition lose results until the next query.
     /// </remarks>
     private void AppendContentRows(List<AppSearchResult> rows, int generation)
     {
@@ -425,35 +415,36 @@ internal sealed class SearchQueryDispatchController
         if (dispatcher == null)
             return;
 
-        _ = dispatcher.InvokeAsync(() =>
-        {
-            // Re-checked: the user may have typed again or selected a type filter while the provider ran.
-            if (generation != Volatile.Read(ref _contentAppendGeneration) || _isTypeFilterSelected())
-                return;
-
-            var accumulator = _accumulator;
-            if (accumulator == null)
-                return;
-
-            accumulator.QueueContentPrefix(rows);
-            if (!_searchSettled)
-                return;
-
-            // The file search is done, so nothing else will take the prefix up: absorb an empty batch,
-            // which is how the accumulator applies a queued prefix and hands the same list back.
-            _setAllResults(accumulator.AbsorbBatch(Array.Empty<SearchResult>()), true);
-            // Prepending moves every row that was already there, so no scroll anchor survives this one.
-            _applyFiltersAndRender(false, accumulator.FirstChangedIndex);
-        }, System.Windows.Threading.DispatcherPriority.Background);
+        _ = dispatcher.InvokeAsync(() => ApplyContentRows(rows, generation),
+            System.Windows.Threading.DispatcherPriority.Background);
     }
 
-    private async Task RefreshAfterTokenDispatchAsync(List<AppSearchResult> resultsSnapshot, IReadOnlyList<string> tokensSnapshot, bool extendsContent)
+    internal void ApplyContentRows(List<AppSearchResult> rows, int generation)
     {
+        if (generation != Volatile.Read(ref _contentAppendGeneration) || _accumulator is not { } accumulator)
+            return;
+
+        accumulator.QueueContentPrefix(rows);
+        if (!_searchSettled)
+            return;
+
+        _setAllResults(accumulator.AbsorbBatch(Array.Empty<SearchResult>()), true);
+        _replaceSidebarCounts(_getAllResults());
+        _applyFiltersAndRender(false, accumulator.FirstChangedIndex);
+        _onResultsSettled?.Invoke();
+    }
+
+    private async Task RefreshAfterTokenDispatchAsync(List<AppSearchResult> resultsSnapshot, IReadOnlyList<string> tokensSnapshot, bool extendsContent, string baseQuery)
+    {
+        _tokenBatchCts?.Cancel();
+        using var batch = CancellationTokenSource.CreateLinkedTokenSource(_searchEngine.CurrentCancellationToken);
+        _tokenBatchCts = batch;
         List<AppSearchResult> dispatched;
         try
         {
-            dispatched = await QueryTokenDispatcher.ApplyAsync(resultsSnapshot, tokensSnapshot);
+            dispatched = await QueryTokenDispatcher.ApplyAsync(resultsSnapshot, tokensSnapshot, baseQuery, batch.Token);
         }
+        catch (OperationCanceledException) when (batch.IsCancellationRequested) { return; }
         catch (Exception ex)
         {
             // This is awaited by nobody, so a throwing token provider used to vanish: no log carrying the
@@ -462,16 +453,29 @@ internal sealed class SearchQueryDispatchController
             // "a plugin failed". The snapshot is already what _allResults holds, so rendering it is the
             // honest untokenized fallback.
             Logger.Log($"[SearchQueryDispatch] Query-token dispatch failed: {ex.Message}. Showing the untokenized results.", LogLevel.Warn);
-            if (ReferenceEquals(_getAllResults(), resultsSnapshot) && ReferenceEquals(_queryTokens, tokensSnapshot))
+            if (!batch.IsCancellationRequested && ReferenceEquals(_getAllResults(), resultsSnapshot) && ReferenceEquals(_queryTokens, tokensSnapshot))
+            {
                 _applyFiltersAndRender(extendsContent, 0);
+                _onResultsSettled?.Invoke();
+            }
             return;
         }
+        finally
+        {
+            if (ReferenceEquals(_tokenBatchCts, batch)) _tokenBatchCts = null;
+        }
 
-        if (!ReferenceEquals(_getAllResults(), resultsSnapshot) || !ReferenceEquals(_queryTokens, tokensSnapshot))
+        if (batch.IsCancellationRequested || !ReferenceEquals(_getAllResults(), resultsSnapshot) || !ReferenceEquals(_queryTokens, tokensSnapshot))
+        {
+            // A newer query already owns the window, but its rows are now the ones on screen, so the
+            // watcher must follow them rather than the folders of the query this batch belonged to.
+            _onResultsSettled?.Invoke();
             return;
+        }
         _setAllResults(dispatched, false);
         // A token provider may filter or reorder anything, so no prefix survives.
         _applyFiltersAndRender(extendsContent, 0);
+        _onResultsSettled?.Invoke();
     }
 
     public void PerformSearch(string query)
@@ -494,8 +498,9 @@ internal sealed class SearchQueryDispatchController
         _setIsSearching(false);
         _accumulator = null;
         _searchSettled = false;
-        _getAllResults().Clear();
+        _setAllResults(new List<AppSearchResult>(), false);
         _applyFiltersAndRender(false, 0);
+        _onResultsSettled?.Invoke();
         _setLoadingPanelVisibility(Visibility.Collapsed);
     }
 
@@ -503,5 +508,13 @@ internal sealed class SearchQueryDispatchController
     {
         var prefix = UserSettings.Load().GlobalTokenPrefix;
         return !string.IsNullOrEmpty(prefix) ? prefix[0] : ':';
+    }
+
+    public void Dispose()
+    {
+        Interlocked.Increment(ref _contentAppendGeneration);
+        _tokenBatchCts?.Cancel();
+        _tokenBatchCts = null;
+        _accumulator = null;
     }
 }

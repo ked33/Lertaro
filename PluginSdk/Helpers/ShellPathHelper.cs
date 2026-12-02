@@ -9,6 +9,33 @@ namespace Lertaro.PluginSdk.Helpers;
 /// </summary>
 public static class ShellPathHelper
 {
+    // Offline, plus FILE_ATTRIBUTE_RECALL_ON_OPEN (0x40000) and FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+    // (0x400000), which FileAttributes has no names for. Any one of them means "reading this fetches it".
+    private const FileAttributes CloudOnlyAttributes =
+        FileAttributes.Offline | (FileAttributes)0x40000 | (FileAttributes)0x400000;
+
+    /// <summary>
+    /// True for a cloud-only placeholder (OneDrive Files On-Demand and the like): a file that exists here as
+    /// far as File.Exists knows, but whose contents a read would make the sync client download in full.
+    /// </summary>
+    /// <remarks>
+    /// The attributes come from the directory entry, so asking never triggers the download itself. Anything
+    /// that only wants to decorate a row -- a version string, an embedded icon, a thumbnail -- should check
+    /// this first and settle for less on a file the user never asked to bring down. False for a path that
+    /// does not exist or cannot be read.
+    /// </remarks>
+    public static bool IsCloudOnly(string path)
+    {
+        try
+        {
+            return (File.GetAttributes(path) & CloudOnlyAttributes) != 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
     private struct SHFILEINFO
     {
@@ -32,6 +59,35 @@ public static class ShellPathHelper
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern int SHGetNameFromIDList(IntPtr pidl, int sigdnName, out IntPtr ppszName);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
+
+    // FOLDERID_Downloads, taken from what the shell answers rather than from memory: this id returns the folder's
+    // path on a real desktop, while the spelling quoted around the web (…-9164-10657C5941FD) fails with
+    // ERROR_FILE_NOT_FOUND, and both share the whole leading prefix that makes them look alike.
+    private static readonly Guid DownloadsFolderId = new("374DE290-123F-4565-9164-39C4925E467B");
+
+    /// <summary>The shell's own answer for where a known folder lives, redirection included.</summary>
+    /// <remarks>
+    /// <c>Environment.SpecialFolder</c> has no Downloads member, and there is no legacy CSIDL for it either --
+    /// which is why the profile-relative guess existed. That guess is wrong wherever the folder is redirected:
+    /// measured on the reporting machine, Downloads is F:\Downloads and <c>C:\Users\&lt;name&gt;\Downloads</c>
+    /// does not exist at all. Private so the resolution below is the only caller that needs it.
+    /// </remarks>
+    private static string? GetKnownFolderPath(in Guid folderId)
+    {
+        var id = folderId;
+        if (SHGetKnownFolderPath(ref id, 0, IntPtr.Zero, out var path) != 0 || path == IntPtr.Zero) return null;
+        try
+        {
+            return Marshal.PtrToStringUni(path);
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(path);
+        }
+    }
 
     // Gets the PIDL from any Shell COM object (FolderItem, IShellItem, etc.).
     [DllImport("shell32.dll")]
@@ -108,15 +164,18 @@ public static class ShellPathHelper
             }
             catch { }
         }
-        try
-        {
-            var downloadsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
-            if (Directory.Exists(downloadsPath) &&
-                (string.Equals(name, Path.GetFileName(downloadsPath), StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(name, GetLocalizedFolderName(downloadsPath), StringComparison.OrdinalIgnoreCase)))
-                return downloadsPath;
-        }
-        catch { }
+        // Downloads last, and asked of the shell rather than guessed from the profile: the address bar of a file
+        // dialog names this folder by its DISPLAY name ("下载" on zh-CN), and the only way to turn that back into
+        // a path is to know where the folder really is and what the shell calls it there. Building it as
+        // UserProfile\Downloads and then requiring Directory.Exists on that guess produced nothing on a machine
+        // where Downloads is redirected, so a dialog opened on 下载 reported no path at all and the inline card
+        // searched an empty scope -- the report this answers.
+        var shellDownloads = GetKnownFolderPath(DownloadsFolderId);
+        if (!string.IsNullOrEmpty(shellDownloads) &&
+            (string.Equals(name, Path.GetFileName(shellDownloads), StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(name, GetLocalizedFolderName(shellDownloads), StringComparison.OrdinalIgnoreCase)))
+            return shellDownloads;
+
         return name;
     }
 
@@ -142,24 +201,13 @@ public static class ShellPathHelper
     }
 
     /// <summary>
-    /// Resolves a Windows shell virtual path (e.g. ::{450d8fba-...} or shell:::{...}) as far as the shell
-    /// can: to the physical folder behind it, or to its canonical shell name when it has no physical folder.
-    /// Returns the path unchanged when the shell cannot parse it at all.
-    /// </summary>
-    /// <remarks>
-    /// Two outcomes that used to be one, and the difference is what makes a pathless virtual folder usable.
-    /// <c>shell:AppsFolder</c>, This PC and the Recycle Bin exist only inside the shell namespace: no
-    /// filesystem path describes them, so a caller cannot walk them however it spells the token. What the
-    /// shell CAN say is which item the token names, and <c>::{CLSID}</c> is that answer -- a stable,
-    /// locale-independent spelling every form of the same folder collapses onto (<c>shell:AppsFolder</c>,
-    /// <c>shell:::{4234d49b-...}</c> and <c>::{4234D49B-...}</c> are one string afterwards, which is what
-    /// lets a caller dedupe them or recognise a specific folder). It stays a virtual path, so a caller
-    /// testing <c>IsVirtualShellPath</c> on the result still gets "true" and behaves exactly as before.
+    /// Resolves a Shell path to its physical folder or, for virtual-only folders such as AppsFolder, its
+    /// canonical ::{CLSID} name. Return the original path if Shell parsing fails. Canonical names support
+    /// comparison and deduplication but remain virtual paths.
     ///
-    /// The physical lookup goes through SHGetNameFromIDList rather than SHGetPathFromIDListW: the latter
-    /// fills a caller-supplied buffer, so it was called with a fixed 260-character one and quietly failed
-    /// for anything longer, while this returns a shell-allocated string of the right size.
-    /// </remarks>
+    /// Use SHGetNameFromIDList's allocated string so long physical paths are not limited by a fixed
+    /// MAX_PATH buffer.
+    /// </summary>
     public static string TryResolveVirtualPath(string path)
     {
         if (!IsVirtualShellPath(path)) return path;

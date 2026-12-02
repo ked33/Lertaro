@@ -3,23 +3,14 @@ using System.Text;
 
 namespace Lertaro.Core.Hook.InlineSearch;
 
-// Raw key-code-to-inline-search-event translation, split out of KeyboardHookService.cs (extension
-// methods, matching TreeBuilder's own Checkpoint/Diff extension split) to keep that file under the
-// project's line limit. Needs broad access to the hook service's settings/tracker/context-menu-grace
-// state, which is why those fields are `internal` on KeyboardHookService rather than `private`.
+// Maps raw key codes to inline-search events using KeyboardHookService's internal settings, tracker, and
+// context-menu grace state.
 internal static class KeyboardHookServiceInlineSearchExtensions
 {
     internal static bool HandleInlineSearchKeys(this KeyboardHookService service, int vkCode, KeyboardNativeMethods.KBDLLHOOKSTRUCT hookStruct, IntPtr fgHwnd)
     {
-        // A synthesized key event (SendInput/keybd_event) from some other process -- e.g. a
-        // third-party automation tool's own virtual-key hotkey scheme (reported: Quicker's Right-Ctrl
-        // + number combo) -- was otherwise indistinguishable from the user's own typing, so it got
-        // swallowed as inline-search input (or as a "jump to result N" shortcut, if it happened to
-        // match SelectJumpModifier) instead of reaching whatever it was actually meant for.
-        if ((hookStruct.flags & KeyboardNativeMethods.LLKHF_INJECTED) != 0)
-        {
-            return false;
-        }
+        // Keep automation text out of inline search while allowing injected global shortcuts.
+        if ((hookStruct.flags & KeyboardNativeMethods.LLKHF_INJECTED) != 0) return false;
 
         var targetFocus = fgHwnd;
         var threadId = KeyboardNativeMethods.GetWindowThreadProcessId(fgHwnd, out var fgPid);

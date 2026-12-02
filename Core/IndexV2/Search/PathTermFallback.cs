@@ -6,24 +6,15 @@ using Lertaro.Core.IndexV2.Delta;
 
 using Lertaro.Core.IndexV2.Persistence;
 using Lertaro.Core.SearchIndex;
+using Lertaro.PluginSdk.Helpers;
+using Lertaro.Core.Services.Plugin.DirectoryIndex;
 
 namespace Lertaro.Core.IndexV2.Search;
 
-// Order-free "a term may be satisfied by an ancestor folder instead of the file name" pass, run by
-// NameSearch to top up a page the names alone did not fill. That trigger is what keeps this cheap: a
-// query that already answers in full never reaches it. Everything found here is appended after the
-// name hits rather than merged with them, so the ranking can reuse the matched term's own sort key
-// untouched -- no sort-key surgery, and no risk of pushing a genuine name match down.
-//
-// Distinct from PathSearch, which models a POSITIONAL "dir\subdir\file" query: there the query's
-// segments must appear in ancestors in that same order. Here the terms carry no position at all, so
-// each ancestor is offered every still-unsatisfied term (fzf terms are already order-free against a
-// name; this extends the same property across the path).
-//
-// Deliberate v1 restriction: at least one term must match the FILE NAME. Without it the candidate set
-// becomes "every row under any folder matching any term", which one common folder name turns
-// into most of a drive -- and that set cannot be enumerated from phase A's per-term unique hits, which
-// is exactly what keeps the row walk here bounded to the same order of work as an ordinary search.
+// Fills remaining NameSearch capacity with order-independent ancestor-folder matches. Unlike positional
+// PathSearch, any ancestor may satisfy any remaining term. At least one term must match the filename so a
+// common folder term cannot expand the scan to every descendant. Results append after name hits and
+// retain their matched-term ranking key.
 internal static class PathTermFallback
 {
     /// <summary>What one unique name contributed: which terms its own name satisfied, and the best
@@ -71,11 +62,12 @@ internal static class PathTermFallback
     internal const int MaxTerms = 16;
 
     public static void SearchStreaming(Snapshot snapshot, DeltaOverlay delta, FzfPattern pattern, int limit,
-        Action<SearchResult> onResult, CancellationToken token, string? directoryFilterLower, HashSet<int>? reportedUids = null)
+        Action<SearchResult> onResult, CancellationToken token, string? directoryFilterLower, HashSet<int>? reportedUids = null,
+        SearchCategoryFilter category = SearchCategoryFilter.All, string[]? fileNamePatterns = null)
     {
         if (pattern.OrGroups != null)
         {
-            SearchAndFirstBranches(snapshot, delta, pattern, limit, onResult, token, directoryFilterLower);
+            SearchAndFirstBranches(snapshot, delta, pattern, limit, onResult, token, directoryFilterLower, category, fileNamePatterns);
             return;
         }
 
@@ -91,17 +83,16 @@ internal static class PathTermFallback
 
         var termPatterns = new FzfPattern[termCount];
         var termBytePatterns = new FzfBytePattern[termCount];
-        // The alias-side reading of each term (see FzfPatternAliasReading), used only where the helper below
-        // asks about a candidate's ALIASES -- the term's own name is still matched with the user's own
-        // precision, which is what the two arrays above are for.
-        var termAliasPatterns = new FzfPattern[termCount];
+        // The alias-side byte reading of each term (see FzfPatternAliasReading), used only where the helper
+        // below asks about a candidate's ALIASES -- the term's own name is still matched with the user's own
+        // precision, which is what the two arrays above are for. An alias that rewrites the ancestor's own
+        // script is not a spelling, so the char path of that helper keeps `termPatterns`.
         var termAliasBytePatterns = new FzfBytePattern[termCount];
         for (var i = 0; i < termCount; i++)
         {
             termPatterns[i] = FzfPattern.ForTermSet(pattern, i);
             termBytePatterns[i] = FzfBytePattern.From(termPatterns[i]);
-            termAliasPatterns[i] = termPatterns[i].AliasReading;
-            termAliasBytePatterns[i] = FzfBytePattern.From(termAliasPatterns[i]);
+            termAliasBytePatterns[i] = FzfBytePattern.From(termPatterns[i].AliasReading);
         }
 
         // Phase A once per term instead of once per query: which unique names satisfy term i, and with
@@ -114,24 +105,37 @@ internal static class PathTermFallback
         var scratch = RentScratch();
         var nameHits = scratch.NameHits;
         var fullMask = (1 << termCount) - 1;
-        for (var i = 0; i < termCount; i++)
+        try
         {
-            token.ThrowIfCancellationRequested();
-            var hits = SearchMatcher.RentHitList();
-            SearchMatcher.MatchUniques(snapshot, termPatterns[i], hits, token);
-            var bit = 1 << i;
-            foreach (var m in hits)
+            for (var i = 0; i < termCount; i++)
             {
-                ref var entry = ref CollectionsMarshal.GetValueRefOrAddDefault(nameHits, m.Uid, out var existed);
-                entry.Mask |= bit;
-                // Keep the strongest term hit as the row's ranking basis.
-                if (!existed || m.Match.Score > entry.Score)
+                token.ThrowIfCancellationRequested();
+                var hits = SearchMatcher.RentHitList();
+                try
                 {
-                    entry.Score = m.Match.Score;
-                    entry.SortKey = m.SortKey;
+                    SearchMatcher.MatchUniques(snapshot, termPatterns[i], hits, token);
+                    var bit = 1 << i;
+                    foreach (var m in hits)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        ref var entry = ref CollectionsMarshal.GetValueRefOrAddDefault(nameHits, m.Uid, out var existed);
+                        entry.Mask |= bit;
+                        // Keep the strongest term hit as the row's ranking basis.
+                        if (!existed || m.Match.Score > entry.Score)
+                        {
+                            entry.Score = m.Match.Score;
+                            entry.SortKey = m.SortKey;
+                        }
+                    }
                 }
+                finally { SearchMatcher.ReturnHitList(hits); }
             }
-            SearchMatcher.ReturnHitList(hits);
+        }
+        catch
+        {
+            scratch.Reset();
+            ScratchPool.Add(scratch);
+            throw;
         }
 
         if (nameHits.Count == 0)
@@ -183,9 +187,17 @@ internal static class PathTermFallback
                 if (pattern.HasExclusions && !NamePassesExclusions(snapshot, uid, pattern, worker))
                     continue;
 
+                var categoryAdmitsFile = category is not (SearchCategoryFilter.All or SearchCategoryFilter.Folder)
+                    && SearchCategoryClassifier.Matches(category, snapshot.GetUniqueName(uid), isDirectory: false);
+                var fileScopeAdmits = fileNamePatterns == null || FilterPatternHelper.Matches(snapshot.GetUniqueName(uid), fileNamePatterns);
                 foreach (var row in snapshot.RowsForUid(uid))
                 {
+                    token.ThrowIfCancellationRequested();
                     if (snapshot.IsDeleted(row) || delta.IsSuperseded(row))
+                        continue;
+                    if (!snapshot.IsDirectory(row) && !fileScopeAdmits) continue;
+                    if (category != SearchCategoryFilter.All
+                        && !(snapshot.IsDirectory(row) ? category == SearchCategoryFilter.Folder : categoryAdmitsFile))
                         continue;
                     if (membership != null && !NameSearch.RowMatchesFilter(snapshot, delta, row, directoryContext, membership))
                         continue;
@@ -193,7 +205,7 @@ internal static class PathTermFallback
                     var parent = snapshot.ParentIndexes[row];
                     if (parent == row || parent < 0)
                         continue;
-                    if ((nameMask | PathTermFallbackAncestorHelper.AncestorMask(snapshot, delta, parent, termPatterns, termBytePatterns, termAliasPatterns, termAliasBytePatterns, worker, ancestorMemo, fullMask, rootMask, ancestorChain)) != fullMask)
+                    if ((nameMask | PathTermFallbackAncestorHelper.AncestorMask(snapshot, delta, parent, termPatterns, termBytePatterns, termAliasBytePatterns, worker, ancestorMemo, fullMask, rootMask, ancestorChain)) != fullMask)
                         continue;
 
                     topN.Add(new FzfRank(row, hit.Score, hit.SortKey));
@@ -222,7 +234,7 @@ internal static class PathTermFallback
     }
 
     private static void SearchAndFirstBranches(Snapshot snapshot, DeltaOverlay delta, FzfPattern pattern, int limit,
-        Action<SearchResult> onResult, CancellationToken token, string? directoryFilterLower)
+        Action<SearchResult> onResult, CancellationToken token, string? directoryFilterLower, SearchCategoryFilter category, string[]? fileNamePatterns)
     {
         var emitted = 0;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -241,7 +253,7 @@ internal static class PathTermFallback
                     return;
                 emitted++;
                 onResult(result);
-            }, token, directoryFilterLower);
+            }, token, directoryFilterLower, category: category, fileNamePatterns: fileNamePatterns);
         }
     }
 

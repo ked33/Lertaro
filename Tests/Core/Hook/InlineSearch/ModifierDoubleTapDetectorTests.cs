@@ -219,4 +219,13 @@ public sealed class ModifierDoubleTapDetectorTests
         Assert.IsFalse(Tap(detector, uint.MaxValue - 100));
         Assert.IsTrue(Tap(detector, 99));
     }
+    [TestMethod]
+    public void MissingPhysicalReleaseAllowsAFreshPairAfterSynchronization()
+    {
+        var detector = new ModifierDoubleTapDetector();
+        Assert.IsFalse(Key(detector, 1000, true));
+        detector.Synchronize(_ => false);
+        Assert.IsFalse(Tap(detector, 1200));
+        Assert.IsTrue(Tap(detector, 1400));
+    }
 }

@@ -9,8 +9,11 @@ public sealed class FileTypeFilter
     private readonly bool _files;
     private readonly bool _folders;
 
+    public string Rule { get; }
+
     public FileTypeFilter(string rule)
     {
+        Rule = rule;
         var patterns = new List<string>();
         foreach (var part in rule.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {

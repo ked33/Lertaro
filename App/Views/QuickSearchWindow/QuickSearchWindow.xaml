@@ -22,6 +22,84 @@
         Deactivated="Window_Deactivated"
         PreviewKeyDown="Window_PreviewKeyDown">
 
+    <Window.Resources>
+        <!-- One filter. The pipe is drawn on the left of each filter and hidden on the first, so the row
+             starts and ends on a label instead of a rule. The selected underline is this item's own bottom
+             border: the Border hugs its content, so the line is the label's width without measuring the
+             text, and it follows a resize, a scale change, a translation, or a first paint on its own. -->
+        <Style x:Key="CategoryCardStyle" TargetType="ListBoxItem">
+            <Setter Property="Padding" Value="3,3"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Grid>
+                            <Rectangle x:Name="Pipe"
+                                       Width="1"
+                                       Margin="0,3,0,3"
+                                       HorizontalAlignment="Left"
+                                       Fill="{DynamicResource SeparatorBrush}"
+                                       Opacity="0.45"/>
+                            <Border x:Name="Underline"
+                                    Padding="{TemplateBinding Padding}"
+                                    HorizontalAlignment="Center"
+                                    BorderBrush="Transparent"
+                                    BorderThickness="0,0,0,1.5">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <!-- No leading pipe on the first filter. Needs AlternationCount on the ListBox;
+                                 when it is unset the attached index is -1 and this simply never fires. -->
+                            <Trigger Property="ItemsControl.AlternationIndex" Value="0">
+                                <Setter TargetName="Pipe" Property="Visibility" Value="Collapsed"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Underline" Property="BorderBrush" Value="{DynamicResource AccentBlue}"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- A ScrollViewer over a bare ItemsPresenter: no Border and no focus chrome of its own, because the
+             default template draws its own and lays a full-width strip behind the row. The panel gives every
+             filter its own text width and spreads what is left over the gaps, so the row reads justified at
+             both ends; the moment the filters are wider than the card, the same rule turns into a thin
+             horizontal bar instead of a clipped label. -->
+        <Style x:Key="CategoryBarStyle" TargetType="ListBox">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="ItemContainerStyle" Value="{StaticResource CategoryCardStyle}"/>
+            <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Auto"/>
+            <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled"/>
+            <Setter Property="ItemsPanel">
+                <Setter.Value>
+                    <ItemsPanelTemplate>
+                        <helpers:JustifiedRowPanel/>
+                    </ItemsPanelTemplate>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBox">
+                        <ScrollViewer Focusable="False"
+                                      HorizontalScrollBarVisibility="Auto"
+                                      VerticalScrollBarVisibility="Disabled">
+                            <ItemsPresenter/>
+                        </ScrollViewer>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
 
     <Grid x:Name="RootGrid">
         <!-- Deliberately no drag handlers on this card (#255): the window is moved ONLY by dragging the
@@ -42,6 +120,8 @@
             <Grid.RowDefinitions>
                 <!-- Search bar -->
                 <RowDefinition Height="Auto"/>
+                <!-- Category filter -->
+                <RowDefinition Height="Auto"/>
                 <!-- Separator -->
                 <RowDefinition Height="Auto"/>
                 <!-- Results panel (grows with content) -->
@@ -56,9 +136,31 @@
                                     LeftIconSize="34" RightIconSize="34"
                                     HorizontalAlignment="Stretch" IsServiceRunning="{Binding IsServiceConnected}"/>
 
-            <!-- ═══════════ 2. Separator ═══════════ -->
+            <!-- ═══════════ 2. Category filter ═══════════ -->
+            <!-- Shown with the results and hidden when there are none, so the bar never widens the card on an
+                 empty search. The row is whatever the plugin's type settings say it is, so its count is not
+                 known here: AlternationCount, which only exists to hide the first separator, follows it. -->
+            <ListBox x:Name="CategoryBar"
+                     Grid.Row="1"
+                     Margin="12,1,12,2"
+                     AlternationCount="{Binding Categories.Count}"
+                     HorizontalAlignment="Stretch"
+                     HorizontalContentAlignment="Stretch"
+                     Style="{StaticResource CategoryBarStyle}"
+                     ItemsSource="{Binding Categories}"
+                     SelectedItem="{Binding SelectedCategory, Mode=TwoWay}"
+                     PreviewMouseWheel="CategoryBar_PreviewMouseWheel"
+                     Visibility="{Binding CategoryBarVisibility}">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding DisplayName}" Opacity="0.85"/>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+
+            <!-- ═══════════ 3. Separator ═══════════ -->
             <Rectangle x:Name="ResultsSeparator"
-                       Grid.Row="1"
+                       Grid.Row="2"
                        Height="1"
                        Margin="12,0,12,0"
                        Fill="{DynamicResource SeparatorBrush}"
@@ -68,13 +170,13 @@
                  "Main Results Grid" (Background=ContentBg, a shade back from the outer CardBackground
                  chrome/search bar) so every window's results area reads the same instead of being flat
                  CardBackground everywhere with no depth. -->
-            <Border Grid.Row="2" Grid.RowSpan="2" Background="{DynamicResource ContentBg}"/>
+            <Border Grid.Row="3" Grid.RowSpan="2" Background="{DynamicResource ContentBg}"/>
 
-            <quick:QuickSearchLaunchPanel x:Name="LaunchPanelControl" Grid.Row="2"
+            <quick:QuickSearchLaunchPanel x:Name="LaunchPanelControl" Grid.Row="3"
                                           Visibility="{Binding LaunchPanelVisibility}"/>
 
             <!-- ═══════════ 4. Results Panel ═══════════ -->
-            <results:ResultsControl x:Name="ResultsPanelControl" Grid.Row="2"
+            <results:ResultsControl x:Name="ResultsPanelControl" Grid.Row="3"
                                   UsesFloatingActionsLayout="True"
                                   ItemsSource="{Binding Results}"
                                   SelectedItem="{Binding SelectedResult, Mode=TwoWay}"
@@ -82,10 +184,10 @@
                                   Visibility="{Binding ResultsPanelVisibility}"/>
 
             <!-- ═══════════ 5. Status bar (shown when loading or ready) ═══════════ -->
-            <local:StatusBarControl x:Name="StatusBarControl" Grid.Row="3"
+            <local:StatusBarControl x:Name="StatusBarControl" Grid.Row="4"
                                     Visibility="{Binding StatusBarVisibility}"/>
         </Grid>
             </Border>
         </Border>
-</Grid>
+    </Grid>
 </Window>

@@ -3,20 +3,10 @@ using Lertaro.App.ViewModels.Settings;
 
 namespace Lertaro.App.Helpers;
 
-// One entry per (translated label -> where it lives). Activate optionally selects the tab/sub-tab
-// that label belongs to before SettingsWindow switches sections. TargetElementName is the x:Name of
-// the specific row control -- or, for a nested control inside another named control's own XAML (e.g.
-// a HistoryListControl instance), an "outer/inner" path resolved by SettingsWindow.xaml.cs one FindName
-// hop at a time. TabLabelKey/SubTabLabelKey are the ANCESTOR tab/group chain shown as the result's
-// breadcrumb, e.g. "Index > Network Drives" -- left null when the entry itself names that tab/group
-// (no point breadcrumbing a result to itself), set otherwise so same-named results in different tabs
-// (e.g. "Rebuild Index" under both Local and Network Drives) stay distinguishable. IsVisible is for
-// the rare entry whose own tab/row is conditionally hidden in the XAML (e.g. the WSL tab, only shown
-// once a distribution is detected) -- left null for the overwhelming majority of entries that are
-// always reachable, so a search result never points at a control the user can't actually see right
-// now. Hand-curated -- there's no data-driven model of "every settings control" to generate this
-// from (each page is hand-written XAML), so a newly added setting needs its own line here (and its
-// own x:Name in the page's XAML) to become searchable.
+// Maps translated settings labels to activation targets. Activate selects required tabs;
+// TargetElementName supports nested "outer/inner" FindName paths. Breadcrumb keys name ancestor tabs and
+// are omitted when the entry itself names that tab. IsVisible hides targets whose controls are
+// unavailable. Add each new setting here and give its XAML row a matching x:Name.
 public sealed record SettingsSearchEntry(
     string LabelKey,
     string Section,
@@ -71,8 +61,11 @@ public static class SettingsSearchIndex
         new("Settings_General", "General"),
         new("General_SysTitle", "General", vm => vm.General.SelectedTab = "System", "TabSystem"),
         new("General_Startup", "General", vm => vm.General.SelectedTab = "System", "TabSystem/RowStartup", "General_SysTitle"),
+        new("General_ElevatedHook", "General", vm => vm.General.SelectedTab = "System", "TabSystem/RowElevatedHook", "General_SysTitle"),
         new("General_AutoCheckUpdates", "General", vm => vm.General.SelectedTab = "System", "TabSystem/RowAutoCheckUpdates", "General_SysTitle"),
         new("General_AutoSilentUpdate", "General", vm => vm.General.SelectedTab = "System", "TabSystem/RowAutoSilentUpdate", "General_SysTitle"),
+        new("General_GitHubMirrors", "General", vm => vm.General.SelectedTab = "System", "TabSystem/RowGitHubMirrors", "General_SysTitle"),
+        new("General_GitLabToken", "General", vm => vm.General.SelectedTab = "System", "TabSystem/RowGitLabToken", "General_SysTitle"),
         new("General_HardwareAcceleration", "General", vm => vm.General.SelectedTab = "System", "TabSystem/RowHardwareAcceleration", "General_SysTitle"),
         new("General_HideTrayIcon", "General", vm => vm.General.SelectedTab = "System", "TabSystem/RowHideTrayIcon", "General_SysTitle"),
         new("General_EnableEverythingIpc", "General", vm => vm.General.SelectedTab = "System", "TabSystem/RowEnableEverythingIpc", "General_SysTitle"),
@@ -97,10 +90,13 @@ public static class SettingsSearchIndex
         new("General_LayoutSectionTitle", "General", vm => vm.General.SelectedTab = "Layout", "TabLayout/RowLayoutSectionTitle", "General_LayoutTitle"),
         new("General_LayoutWidth", "General", vm => vm.General.SelectedTab = "Layout", "TabLayout/RowLayoutWidth", "General_LayoutTitle", "General_LayoutSectionTitle"),
         new("General_LayoutHeight", "General", vm => vm.General.SelectedTab = "Layout", "TabLayout/RowLayoutHeight", "General_LayoutTitle", "General_LayoutSectionTitle"),
+        new("General_LayoutDefaultDisplay", "General", vm => vm.General.SelectedTab = "Layout", "TabLayout/RowLayoutDefaultDisplay", "General_LayoutTitle", "General_LayoutSectionTitle"),
         new("General_LayoutShowClock", "General", vm => vm.General.SelectedTab = "Layout", "TabLayout/RowLayoutShowClock", "General_LayoutTitle", "General_LayoutSectionTitle"),
         new("General_LayoutReopenFullWindowOnHotkey", "General", vm => vm.General.SelectedTab = "Layout", "TabLayout/RowLayoutReopenFullWindow", "General_LayoutTitle", "General_LayoutSectionTitle"),
         new("General_LayoutLockPosition", "General", vm => vm.General.SelectedTab = "Layout", "TabLayout/RowLayoutLockPosition", "General_LayoutTitle", "General_LayoutSectionTitle"),
         new("General_LayoutAutoFillClipboard", "General", vm => vm.General.SelectedTab = "Layout", "TabLayout/RowLayoutAutoFillClipboard", "General_LayoutTitle", "General_LayoutSectionTitle"),
+        new("General_LayoutShowCategoryFilter", "General", vm => vm.General.SelectedTab = "Layout", "TabLayout/RowLayoutShowCategoryFilter", "General_LayoutTitle", "General_LayoutSectionTitle"),
+        new("General_LayoutRememberFilter", "General", vm => vm.General.SelectedTab = "Layout", "TabLayout/RowLayoutRememberFilter", "General_LayoutTitle", "General_LayoutSectionTitle"),
         new("General_LayoutReset", "General", vm => vm.General.SelectedTab = "Layout", "TabLayout/RowLayoutReset", "General_LayoutTitle", "General_LayoutSectionTitle"),
         new("General_ResultTypeOrderTitle", "General", vm => vm.General.SelectedTab = "Layout", "TabLayout/RowResultTypeOrderList", "General_LayoutTitle"),
         new("General_PreviewWindowTitle", "General", vm => vm.General.SelectedTab = "PreviewWindow", "TabPreviewWindow"),
@@ -110,6 +106,7 @@ public static class SettingsSearchIndex
         new("General_SearchWindowTitle", "General", vm => vm.General.SelectedTab = "SearchWindow", "TabSearchWindow"),
         new("General_SearchWindowWidth", "General", vm => vm.General.SelectedTab = "SearchWindow", "TabSearchWindow/RowSearchWindowWidth", "General_SearchWindowTitle"),
         new("General_SearchWindowHeight", "General", vm => vm.General.SelectedTab = "SearchWindow", "TabSearchWindow/RowSearchWindowHeight", "General_SearchWindowTitle"),
+        new("General_SearchWindowDefaultDisplay", "General", vm => vm.General.SelectedTab = "SearchWindow", "TabSearchWindow/RowSearchWindowDefaultDisplay", "General_SearchWindowTitle"),
         new("General_SearchWindowReset", "General", vm => vm.General.SelectedTab = "SearchWindow", "TabSearchWindow/RowSearchWindowReset", "General_SearchWindowTitle"),
         new("General_SearchWindowSingleInstance", "General", vm => vm.General.SelectedTab = "SearchWindow", "TabSearchWindow/RowSearchWindowSingleInstance", "General_SearchWindowTitle"),
         new("General_SearchWindowCloseOnRepeatHotkey", "General", vm => vm.General.SelectedTab = "SearchWindow", "TabSearchWindow/RowSearchWindowCloseOnRepeatHotkey", "General_SearchWindowTitle"),
@@ -139,6 +136,7 @@ public static class SettingsSearchIndex
             IsVisible: vm => vm.Appearance.FollowSystem),
         new("General_ThemeDarkSelect", "Appearance", TargetElementName: "RowThemeDarkCards",
             IsVisible: vm => vm.Appearance.FollowSystem),
+        new("Appearance_FontGroupTitle", "Appearance", TargetElementName: "RowUiFontSettings"),
 
         // Hotkeys
         new("Settings_Hotkeys", "Hotkeys"),
@@ -158,6 +156,7 @@ public static class SettingsSearchIndex
         new("Hotkeys_SelectActions", "Hotkeys", vm => vm.Hotkeys.SelectedTab = "Global", "TabGlobal/RowSelectActions", "Hotkeys_Tab_Global"),
         new("Hotkeys_SelectComplete", "Hotkeys", vm => vm.Hotkeys.SelectedTab = "Global", "TabGlobal/RowSelectComplete", "Hotkeys_Tab_Global"),
         new("Hotkeys_SelectQuickLook", "Hotkeys", vm => vm.Hotkeys.SelectedTab = "Global", "TabGlobal/RowSelectQuickLook", "Hotkeys_Tab_Global"),
+        new("Hotkeys_CycleCategory", "Hotkeys", vm => vm.Hotkeys.SelectedTab = "Global", "TabGlobal/RowCycleCategory", "Hotkeys_Tab_Global"),
         new("Hotkeys_KeywordHistoryPrevious", "Hotkeys", vm => vm.Hotkeys.SelectedTab = "Global", "TabGlobal/RowKeywordHistoryPrevious", "Hotkeys_Tab_Global"),
         new("Hotkeys_KeywordHistoryNext", "Hotkeys", vm => vm.Hotkeys.SelectedTab = "Global", "TabGlobal/RowKeywordHistoryNext", "Hotkeys_Tab_Global"),
         new("Hotkeys_KeywordHistoryDelete", "Hotkeys", vm => vm.Hotkeys.SelectedTab = "Global", "TabGlobal/RowKeywordHistoryDelete", "Hotkeys_Tab_Global"),

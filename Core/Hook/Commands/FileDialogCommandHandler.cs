@@ -6,9 +6,8 @@ using Lertaro.PluginSdk.Abstractions.Plugins.WindowAdapters;
 using Lertaro.Core.Hook.Ipc;
 namespace Lertaro.Core.Hook.Commands;
 
-// Split out of HookCommandHandler to keep that file under the line-count limit. Handles
-// NavigateDialog/RestoreDialogFocus, dispatching to IFileDialogAdapter in the Hook process. Also
-// deduplicates the resolve-adapter-from-hwnd fallback the two commands previously each had their own copy of.
+// Dispatches NavigateDialog and RestoreDialogFocus through IFileDialogAdapter in the Hook process,
+// sharing the HWND-to-adapter lookup.
 internal static class FileDialogCommandHandler
 {
     public static void HandleNavigateDialog(HookProcess process, IpcMessage msg)
@@ -17,6 +16,7 @@ internal static class FileDialogCommandHandler
         var navPath = msg.StringVal1;
         if (dialogHwnd == IntPtr.Zero || string.IsNullOrEmpty(navPath)) return;
 
+        Logger.Log($"[FileDialogCommandHandler] Queue NavigateDialog 0x{dialogHwnd:X} -> '{navPath}' (restoreFocus={msg.BoolVal}).", LogLevel.Debug);
         process.ExplorerTracker?.RequestDialogNavigation(dialogHwnd, navPath, msg.BoolVal);
     }
 
@@ -145,7 +145,12 @@ internal static class FileDialogCommandHandler
             }
         }
         catch { }
-        return FileDialogAdapterRegistry.GetMatchingAdapter(hwnd, className, processName);
+        var adapter = FileDialogAdapterRegistry.GetMatchingAdapter(hwnd, className, processName);
+        // Which adapter owns a window is otherwise invisible, and two of them returning true while doing
+        // nothing is exactly how a navigation disappears without a trace.
+        Logger.Log($"[FileDialogCommandHandler] 0x{hwnd.ToInt64():x} class='{className}' process='{processName}'"
+            + $" matched {adapter?.GetType().Name ?? "no adapter"}.", LogLevel.Debug);
+        return adapter;
     }
 
     private static IFileDialogAdapter? ResolveAdapter(HookProcess process, IntPtr hwnd) => ResolveAdapter(process.ExplorerTracker, hwnd);

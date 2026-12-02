@@ -1,6 +1,7 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using Lertaro.PluginSdk;
 using Lertaro.PluginSdk.Services;
 using Lertaro.PluginSdk.Helpers;
 using Lertaro.PluginSdk.Abstractions.Plugins.WindowAdapters;
@@ -21,7 +22,11 @@ public class StandardFileDialogAdapter : IFileDialogAdapter
     {
         if (!className.Equals("#32770", StringComparison.OrdinalIgnoreCase))
             return false;
-        if (FindBreadcrumbParent(hwnd) == IntPtr.Zero)
+        // The address bar is the usual tell, but not the only one: a dialog whose address band is collapsed
+        // or absent still carries the DirectUI shell view every IFileDialog frame draws its list in. Requiring
+        // the bar alone made tssh's zenity folder picker fall to the legacy browse adapter, whose only lever
+        // (BFFM_SETSELECTION) it ignores -- a navigation that returned true and did nothing.
+        if (FindBreadcrumbParent(hwnd) == IntPtr.Zero && FindDescendantByClass(hwnd, "DUIViewWndClassName") == IntPtr.Zero)
             return false;
         _lastMatchWasFolderOnly = LooksLikeFolderOnlyPicker(hwnd);
         return true;
@@ -111,12 +116,21 @@ public class StandardFileDialogAdapter : IFileDialogAdapter
             ? targetPath + "\\" : targetPath, CancellationToken.None);
 
     public bool NavigateTo(IntPtr hwnd, string targetPath, CancellationToken cancellationToken)
+        => NavigateTo(hwnd, targetPath, static () => Thread.Sleep(300), GetForegroundWindow, cancellationToken);
+
+    internal bool NavigateTo(IntPtr hwnd, string targetPath, Action waitForEdit, Func<IntPtr> foregroundWindow,
+        CancellationToken cancellationToken = default)
     {
         try
         {
-            return StandardDialogNavigation.Navigate(hwnd, targetPath, () => GetCurrentPath(hwnd), cancellationToken);
+            return StandardDialogNavigation.Navigate(hwnd, targetPath, () => GetCurrentPath(hwnd), cancellationToken,
+                waitForEdit, foregroundWindow, hasAddressBar: FindBreadcrumbParent(hwnd) != IntPtr.Zero);
         }
-        catch { return false; }
+        catch (Exception ex)
+        {
+            Logger.Log($"[StandardFileDialogAdapter] Navigation failed for 0x{hwnd:X}: {ex.Message}", LogLevel.Warn);
+            return false;
+        }
     }
 
     public bool GetDockBounds(IntPtr hwnd, out AdapterRect rect)
@@ -189,6 +203,8 @@ public class StandardFileDialogAdapter : IFileDialogAdapter
     [DllImport("user32.dll")]
     private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
     [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")]
     private static extern IntPtr SetFocus(IntPtr hWnd);
@@ -216,6 +232,24 @@ public class StandardFileDialogAdapter : IFileDialogAdapter
             var classNameSb = new StringBuilder(256);
             GetClassName(childHwnd, classNameSb, classNameSb.Capacity);
             if (classNameSb.ToString().Equals("Breadcrumb Parent", StringComparison.OrdinalIgnoreCase))
+            {
+                result = childHwnd;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return result;
+    }
+
+    private static IntPtr FindDescendantByClass(IntPtr parent, string className)
+    {
+        if (parent == IntPtr.Zero) return IntPtr.Zero;
+        var result = IntPtr.Zero;
+        EnumChildWindows(parent, (childHwnd, lParam) =>
+        {
+            var classNameSb = new StringBuilder(256);
+            GetClassName(childHwnd, classNameSb, classNameSb.Capacity);
+            if (classNameSb.ToString().Equals(className, StringComparison.OrdinalIgnoreCase))
             {
                 result = childHwnd;
                 return false;

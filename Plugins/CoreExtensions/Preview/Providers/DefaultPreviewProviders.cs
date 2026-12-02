@@ -1,10 +1,10 @@
 using System.IO;
-using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Input;
+using Lertaro.PluginSdk.Helpers;
 using Lertaro.PluginSdk.Services;
 using Lertaro.PluginSdk.Abstractions.Plugins.Preview;
 namespace Lertaro.Plugins.CoreExtensions.Preview.Providers;
@@ -56,6 +56,11 @@ public class ImagePreviewProvider : IFilePreviewProvider
 }
 public class TextPreviewProvider : IFilePreviewProvider
 {
+    private const int PreviewCharLimit = 1500;
+    // Enough bytes for PreviewCharLimit chars in any supported encoding (UTF-8 tops out at ~4 bytes
+    // per char, UTF-16/GB18030 at ~2-4), so the display cap is always reached before the read cap.
+    private const int PreviewByteLimit = 16 * 1024;
+
     public string Name => TranslationService.Get("QuickLook_TextProviderName");
     public int Priority => 5;
     public bool CanPreview(string path, bool isDir)
@@ -82,20 +87,17 @@ public class TextPreviewProvider : IFilePreviewProvider
         return false;
     }
 
-    // Null bytes in the first 4KB is the same heuristic file(1) and most editors use to flag binary
-    // content -- cheap, and good enough to keep archives/executables/etc. out of the text view without
-    // needing a real format sniffer.
+    // A NUL byte in the leading chunk is the standard binary tell (git and file(1) use the same),
+    // except for UTF-16 text, whose bytes are NUL-interleaved by design -- the helper exempts it.
     private static bool LooksBinary(string path)
     {
         try
         {
-            var buffer = new byte[4096];
+            var buffer = new byte[TextEncodingHelper.BinaryProbeLength];
             int bytesRead;
             using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 bytesRead = fs.Read(buffer, 0, buffer.Length);
-            for (var i = 0; i < bytesRead; i++)
-                if (buffer[i] == 0) return true;
-            return false;
+            return TextEncodingHelper.LooksBinary(buffer.AsSpan(0, bytesRead));
         }
         catch
         {
@@ -131,13 +133,20 @@ public class TextPreviewProvider : IFilePreviewProvider
                 return new DefaultMetadataPreviewProvider().CreatePreview(path, isDir);
             }
             string textContent;
-            using (var reader = new StreamReader(path, Encoding.UTF8, true))
+            bool truncated;
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             {
-                var chars = new char[1500];
-                var read = reader.ReadBlock(chars, 0, chars.Length);
-                textContent = new string(chars, 0, read);
-                if (reader.Peek() >= 0) textContent += "\r\n" + TranslationService.Get("QuickLook_Truncated");
+                var buffer = new byte[PreviewByteLimit];
+                var total = 0;
+                int read;
+                while (total < buffer.Length && (read = fs.Read(buffer, total, buffer.Length - total)) > 0)
+                    total += read;
+                // Read as raw bytes rather than through StreamReader: StreamReader only falls back to
+                // UTF-8 replacement characters for non-UTF-8 bytes, so a BOM-less GBK file previewed as
+                // mojibake. DecodeText applies the intended precedence instead.
+                (textContent, truncated) = DecodePreview(buffer, total, fs.Position < fs.Length);
             }
+            if (truncated) textContent += "\r\n" + TranslationService.Get("QuickLook_Truncated");
             txt.Text = textContent;
         }
         catch (Exception ex)
@@ -145,6 +154,12 @@ public class TextPreviewProvider : IFilePreviewProvider
             txt.Text = $"Error loading text: {ex.Message}";
         }
         return scroll;
+    }
+
+    internal static (string Text, bool Truncated) DecodePreview(byte[] bytes, int length, bool hasMoreBytes)
+    {
+        var text = TextEncodingHelper.DecodeText(bytes, length, hasMoreBytes);
+        return text.Length <= PreviewCharLimit ? (text, hasMoreBytes) : (text[..PreviewCharLimit], true);
     }
 }
 public class DefaultMetadataPreviewProvider : IFilePreviewProvider

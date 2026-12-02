@@ -33,20 +33,20 @@ internal static class FileDialogNavigationNative
         if (hwnd == IntPtr.Zero) return false;
         if (hwnd == tracked && trackedIsDialog) return true;
         if (ClassName(hwnd) != "#32770") return false;
-        var breadcrumb = false;
+        var shellView = false;
         var nameField = false;
         var combo = false;
         var visited = 0;
         EnumChildWindows(hwnd, (child, _) =>
         {
             var name = ClassName(child);
-            breadcrumb |= name == "Breadcrumb Parent";
+            shellView |= name is "Breadcrumb Parent" or "DUIViewWndClassName";
             nameField |= (name is "Edit" or "ComboBox" or "ComboBoxEx32") && GetDlgCtrlID(child) is 1148 or 1152;
             combo |= name is "ComboBox" or "ComboBoxEx32";
             // ponytail: cap the hotkey's native scan; unusually large custom dialogs wait for classification.
-            return !breadcrumb && !(nameField && combo) && ++visited < 128;
+            return !shellView && !(nameField && combo) && ++visited < 128;
         }, IntPtr.Zero);
-        return breadcrumb || (nameField && combo);
+        return shellView || (nameField && combo);
     }
 
     private delegate bool EnumChildProc(IntPtr hwnd, IntPtr data);

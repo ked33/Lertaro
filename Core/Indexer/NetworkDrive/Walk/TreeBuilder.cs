@@ -1,14 +1,12 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Threading.Channels;
 
 using Lertaro.Core.Indexer.NetworkDrive.Scheduling;
 namespace Lertaro.Core.Indexer.NetworkDrive.Walk;
 
-// Checkpoint/snapshot logic lives in TreeBuilderCheckpointExtensions.cs and diff-reuse logic in
-// TreeBuilderDiffExtensions.cs (extension methods) instead of partial classes, to keep this file under
-// the project's line limit.
-// Both need broad access to this walker's shared mutable state, so the fields/methods they touch are
-// `internal` rather than `private`.
+// TreeBuilderCheckpointExtensions publishes snapshots; TreeBuilderDiffExtensions reuses unchanged
+// records. Their access to shared walk state requires the relevant members to be internal.
 internal sealed class TreeBuilder
 {
     internal const int RecordBatchSize = 256;
@@ -22,6 +20,15 @@ internal sealed class TreeBuilder
     private readonly string _physicalRoot;
     internal readonly WalkFilter _filter;
     internal readonly CancellationToken _token;
+    // Linked to the caller's token so the walk can also end itself once its root is gone (see
+    // AbandonIfRootLost). ponytail: never disposed -- a straggling worker may still touch _token's
+    // WaitHandle after Run returns; the registration on the caller's token goes when that source does.
+    private readonly CancellationTokenSource _abort;
+    // Progress and checkpoint callbacks run under the read side; AbandonIfRootLost cancels under the write
+    // side. So the abandon waits for a callback already running, and none starts after it: everything the
+    // walk publishes lands before Run throws and the caller reverts the status. Readers never block each
+    // other, so a slow checkpoint write does not stall other workers' progress. Not disposed, like _abort.
+    internal readonly ReaderWriterLockSlim _callbackGate = new();
     internal readonly Action<int, int> _onProgress;
     internal readonly Action<FileRecordStore, NetworkDriveWalkStats>? _onCheckpoint;
     private readonly Channel<WorkItem> _pending;
@@ -70,7 +77,8 @@ internal sealed class TreeBuilder
         _root = PathHelpers.NormalizePath(root, true);
         _physicalRoot = PathHelpers.NormalizePath(physicalRoot, true);
         _filter = WalkFilter.Create(_root, options);
-        _token = token;
+        _abort = CancellationTokenSource.CreateLinkedTokenSource(token);
+        _token = _abort.Token;
         _onProgress = onProgress;
         _onCheckpoint = onCheckpoint;
         _diffBaseline = diffBaseline;
@@ -148,25 +156,99 @@ internal sealed class TreeBuilder
         }
     }
 
-    private void WalkDirectory(WorkItem current)
+    internal void WalkDirectory(
+        WorkItem current,
+        Func<string, IEnumerable<NativeFileEntry>>? enumerate = null,
+        Func<int, bool>? waitForCancellation = null)
     {
-        IReadOnlyList<NativeFileEntry>? liveEntries = null;
-        if (_diffBaseline != null && this.TryReuseUnchangedDirectory(current, out liveEntries))
-            return;
-
-        var ignoreRules = _filter.LoadIgnoreRules(current.Path, current.LogicalPath, current.IgnoreRules);
         var stopwatch = Stopwatch.StartNew();
-        IEnumerable<NativeFileEntry> children = liveEntries!;
-        if (liveEntries == null && !this.TryEnumerateChildren(current.Path, out children, out var failure))
+        if (!this.TryEnumerateChildren(current.Path, out var children, out var failure, enumerate, waitForCancellation))
         {
             this.CountEnumerationFailure(current.Path, failure!);
+            AbandonIfRootLost(failure!);
+            this.CarryForwardPreviousSubtree(current, current.IgnoreRules, failure!, alreadyCommitted: null);
             return;
         }
 
-        this.ConsumeChildren(current, ignoreRules, children);
+        // Buffered whenever the previous walk knows something under this directory, Listed or not: a listing
+        // that fails midway must say which names it captured so the rest can be carried forward, and an
+        // un-Listed directory is typically what a previous failure leaves behind. A directory the
+        // baseline has nothing for streams, since there is nothing to carry. ponytail: one buffered listing
+        // per worker is held in memory at a time, so a single directory with millions of entries costs
+        // that listing's size; the upgrade is a streaming name set instead of the entry list.
+        Exception? enumerationFailure = null;
+        List<NativeFileEntry>? liveEntries = null;
+        if (_diffBaseline != null
+            && (_diffBaseline.HasChildren(current.LocalId) || _diffBaseline.TryGetListedChildren(current.LocalId, out _)))
+        {
+            liveEntries = new List<NativeFileEntry>();
+            try
+            {
+                foreach (var child in children)
+                {
+                    _token.ThrowIfCancellationRequested();
+                    liveEntries.Add(child);
+                }
+            }
+            catch (Exception ex) when (TreeBuilderEnumerationExtensions.IsEnumerationFailure(ex))
+            {
+                enumerationFailure = ex;
+            }
+
+            children = liveEntries;
+            if (enumerationFailure == null && this.TryReuseUnchangedDirectory(current, liveEntries))
+                return;
+        }
+
+        // A listing cut short can't vouch that no ignore file exists, so only a complete one replaces the probes.
+        var ignoreRules = _filter.LoadIgnoreRules(current.Path, current.LogicalPath, current.IgnoreRules,
+            enumerationFailure == null ? liveEntries : null);
+        // Failed midway, buffered or streamed: the root may have gone with it. Only a buffered listing knows
+        // which names it captured, so only it carries the rest forward from the previous walk; a streamed one
+        // has nothing in the baseline to carry. A buffered listing's failure can only come from buffering
+        // (iterating the in-memory list cannot fail), and ConsumeChildren returns only after processing every
+        // buffered entry, so the captured names are exactly the ones already handled (committed, or skipped
+        // by the filters).
+        enumerationFailure = this.ConsumeChildren(current, ignoreRules, children, enumerationFailure);
+        if (enumerationFailure != null)
+        {
+            AbandonIfRootLost(enumerationFailure);
+            if (liveEntries != null)
+                this.CarryForwardPreviousSubtree(current, ignoreRules, enumerationFailure,
+                    liveEntries.Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase));
+        }
 
         if (stopwatch.ElapsedMilliseconds >= 2_000)
             Interlocked.Increment(ref _slowDirectories);
+    }
+
+    // A failure while the root itself is gone means the share (or the removable drive) dropped mid-walk:
+    // every directory still queued would fail the same way. End the walk instead -- the caller's
+    // cancellation path keeps the index it already has. Whatever the error code: a deleted share answers
+    // 67 for everything under it, and a walk that took that as "gone" saved 12,544 of 6,021,472 records
+    // over the good index. The root's own listing counts too: the share can drop between the caller's
+    // reachability check and the first enumeration. Only a failed directory pays for the probe.
+    private void AbandonIfRootLost(Exception failure)
+    {
+        // ERROR_BAD_NET_NAME proves the share is gone even when SMB's attribute cache still answers
+        // Directory.Exists with true. Do not replace a good index with this incomplete pass.
+        var networkNameLost = failure is Win32Exception { NativeErrorCode: 67 }
+            or IOException { HResult: unchecked((int)0x80070043) };
+        if (!networkNameLost && Directory.Exists(_physicalRoot))
+            return;
+
+        Logger.Log($"[NetworkIndexer] {_physicalRoot} became unreachable mid-walk; abandoning this pass and keeping the existing index.", LogLevel.Warn);
+        _callbackGate.EnterWriteLock();
+        try
+        {
+            _abort.Cancel();
+        }
+        finally
+        {
+            _callbackGate.ExitWriteLock();
+        }
+
+        _token.ThrowIfCancellationRequested();
     }
 
     internal void FlushRecords(List<FileRecord> batch)

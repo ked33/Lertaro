@@ -14,10 +14,10 @@ public sealed class DirectoryScopeAllocationTests
     {
         using var fixture = BuildDrive(fileCount: 10_000);
 
-        var unscopedBytes = MeasureAllocatedBytes(() => Search(fixture, "item", null));
-        var scopedBytes = MeasureAllocatedBytes(() => Search(fixture, "item", @"C:\Scope"));
-        var unscopedTime = MeasureMedianElapsed(() => Search(fixture, "item", null));
-        var scopedTime = MeasureMedianElapsed(() => Search(fixture, "item", @"C:\Scope"));
+        var unscopedBytes = MeasureAllocatedBytes(fixture, () => Search(fixture, "item", null));
+        var scopedBytes = MeasureAllocatedBytes(fixture, () => Search(fixture, "item", @"C:\Scope"));
+        var unscopedTime = MeasureMedianElapsed(fixture, () => Search(fixture, "item", null));
+        var scopedTime = MeasureMedianElapsed(fixture, () => Search(fixture, "item", @"C:\Scope"));
 
         TestContext.WriteLine($"Unscoped: {unscopedBytes:N0} B; scoped: {scopedBytes:N0} B; delta: {scopedBytes - unscopedBytes:N0} B.");
         TestContext.WriteLine($"Median unscoped: {unscopedTime.TotalMilliseconds:N2} ms; scoped: {scopedTime.TotalMilliseconds:N2} ms.");
@@ -33,10 +33,10 @@ public sealed class DirectoryScopeAllocationTests
     {
         using var fixture = BuildDrive(fileCount: 10_000);
 
-        var unscopedBytes = MeasureAllocatedBytes(() => Search(fixture, @"scope\ item", null));
-        var scopedBytes = MeasureAllocatedBytes(() => Search(fixture, @"scope\ item", @"C:\Scope"));
-        var unscopedTime = MeasureMedianElapsed(() => Search(fixture, @"scope\ item", null));
-        var scopedTime = MeasureMedianElapsed(() => Search(fixture, @"scope\ item", @"C:\Scope"));
+        var unscopedBytes = MeasureAllocatedBytes(fixture, () => Search(fixture, @"scope\ item", null));
+        var scopedBytes = MeasureAllocatedBytes(fixture, () => Search(fixture, @"scope\ item", @"C:\Scope"));
+        var unscopedTime = MeasureMedianElapsed(fixture, () => Search(fixture, @"scope\ item", null));
+        var scopedTime = MeasureMedianElapsed(fixture, () => Search(fixture, @"scope\ item", @"C:\Scope"));
 
         TestContext.WriteLine($"Path mode unscoped: {unscopedBytes:N0} B; scoped: {scopedBytes:N0} B; delta: {scopedBytes - unscopedBytes:N0} B.");
         TestContext.WriteLine($"Path mode median unscoped: {unscopedTime.TotalMilliseconds:N2} ms; scoped: {scopedTime.TotalMilliseconds:N2} ms.");
@@ -46,7 +46,7 @@ public sealed class DirectoryScopeAllocationTests
         Assert.AreEqual(10, Search(fixture, @"scope\ item", @"C:\Scope"));
     }
 
-    private static long MeasureAllocatedBytes(Func<int> action)
+    private static long MeasureAllocatedBytes(LiveIndexFixture fixture, Func<int> action)
     {
         GC.Collect();
         GC.WaitForPendingFinalizers();
@@ -54,6 +54,7 @@ public sealed class DirectoryScopeAllocationTests
         _ = action(); // Warm this exact query's JIT, scope resolution, and pooled search buffers.
         // Matching can allocate on Parallel.For workers, so counting only the calling thread makes
         // identical searches differ with scheduling. This class already excludes other parallel tests.
+        fixture.Index.SearchPages.Clear(); // Measure a fresh scan after warming this exact path.
         var before = GC.GetTotalAllocatedBytes(precise: true);
         _ = action();
         return GC.GetTotalAllocatedBytes(precise: true) - before;
@@ -66,11 +67,12 @@ public sealed class DirectoryScopeAllocationTests
         return count;
     }
 
-    private static TimeSpan MeasureMedianElapsed(Func<int> action)
+    private static TimeSpan MeasureMedianElapsed(LiveIndexFixture fixture, Func<int> action)
     {
         var samples = new long[7];
         for (var i = 0; i < samples.Length; i++)
         {
+            fixture.Index.SearchPages.Clear();
             var start = Stopwatch.GetTimestamp();
             _ = action();
             samples[i] = Stopwatch.GetTimestamp() - start;

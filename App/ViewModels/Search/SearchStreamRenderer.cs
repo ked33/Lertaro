@@ -1,3 +1,4 @@
+using Lertaro.PluginSdk.Helpers;
 using Lertaro.App.ViewModels.Search.Dispatch;
 using Lertaro.App.ViewModels.Search.Mapping;
 using Lertaro.Core;
@@ -50,7 +51,7 @@ internal sealed class SearchStreamRenderer
         string? contextDirectory,
         int fileLimit,
         int appLimit,
-        Func<List<SearchResult>?, string?, List<AppSearchResult>> resultMapper,
+        Func<List<SearchResult>?, string?, CancellationToken, List<AppSearchResult>> resultMapper,
         int searchVersion,
         Action<List<AppSearchResult>, string, bool> onResultsUpdated,
         CancellationToken token,
@@ -63,18 +64,22 @@ internal sealed class SearchStreamRenderer
         Action<int>? onReceivedCountUpdated = null,
         FileFilterScopeDirective? scopeDirective = null,
         bool foldersOnly = false,
-        IReadOnlyList<string>? priorityRoots = null, string? fileTypeRule = null)
+        IReadOnlyList<string>? priorityRoots = null,
+        SearchCategoryFilter category = SearchCategoryFilter.All,
+        Task? instantSearchTask = null, string? fileTypeRule = null)
     {
         var streamedResponse = new List<SearchResult>();
         object responseLock = new();
         var streamedCount = 0;
+        var perfStart = SearchPerf.Start();
+        var lastArrivalMs = 0L;
         // Full-window ranking accepts independent batches, so it never needs the already-copied prefix.
         // Quick and inline mappers still receive their complete snapshot on every render.
         var copiedCount = 0;
         var streamDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var runShortcutSupplement = ScopedSearchRunner.ShouldRunShortcutSupplement(
-            fileLimit, foldersOnly, searchScope, scopeDirective);
+            fileLimit, foldersOnly, searchScope, scopeDirective, query);
         // Set by Accumulate the moment a row the supplement would have contributed arrives; read once, after
         // the main query has streamed. Volatile because the engine hands rows in from its own threads.
         var shortcutSurfaced = 0;
@@ -91,32 +96,43 @@ internal sealed class SearchStreamRenderer
             ? FilterPatternHelper.SplitOrNullIfMatchAll(scopeDirective.FilterPattern)
             : null;
 
+        var consumeTicks = 0L;
+
         void Accumulate(SearchResult result)
         {
-            token.ThrowIfCancellationRequested();
-            if (!SearchReachabilityGate.IsResultReachable(result))
-                return;
-
-            // The card over a dialog that takes only a folder offers folders, so everything else is dropped
-            // before it can take a row. Filtered here rather than after ranking so the row budget, the
-            // progressive paint sizes and the "N results" count all describe the rows the window may actually
-            // list.
-            if (foldersOnly && !result.IsDir)
-                return;
-
-            // The filter pattern constrains FILE names; a folder always passes (same semantics the
-            // pattern had when the filter plugin enumerated directories itself).
-            if (scopePatterns != null && !result.IsDir && !FilterPatternHelper.Matches(result.Name, scopePatterns))
-                return;
-
-            lock (responseLock)
+            var consumeStart = SearchPerf.Start();
+            try
             {
-                if (dedupePaths != null && !dedupePaths.Add(result.Path))
+                token.ThrowIfCancellationRequested();
+                if (!SearchReachabilityGate.IsResultReachable(result))
                     return;
-                if (runShortcutSupplement && ScopedSearchRunner.IsSupplementShortcutPath(result.Path))
-                    Volatile.Write(ref shortcutSurfaced, 1);
-                streamedResponse.Add(result);
-                streamedCount++;
+
+                // The card over a dialog that takes only a folder offers folders, so everything else is dropped
+                // before it can take a row. Filtered here rather than after ranking so the row budget, the
+                // progressive paint sizes and the "N results" count all describe the rows the window may actually
+                // list.
+                if (foldersOnly && !result.IsDir)
+                    return;
+
+                // The filter pattern constrains FILE names; a folder always passes (same semantics the
+                // pattern had when the filter plugin enumerated directories itself).
+                if (scopePatterns != null && !result.IsDir && !FilterPatternHelper.Matches(result.Name, scopePatterns))
+                    return;
+
+                lock (responseLock)
+                {
+                    if (dedupePaths != null && !dedupePaths.Add(result.Path))
+                        return;
+                    if (runShortcutSupplement && ScopedSearchRunner.IsSupplementShortcutPath(result.Path))
+                        Volatile.Write(ref shortcutSurfaced, 1);
+                    streamedResponse.Add(result);
+                    streamedCount++;
+                    Volatile.Write(ref lastArrivalMs, (long)SearchPerf.Ms(perfStart));
+                }
+            }
+            finally
+            {
+                Interlocked.Add(ref consumeTicks, SearchPerf.ElapsedTicks(consumeStart));
             }
         }
 
@@ -133,7 +149,7 @@ internal sealed class SearchStreamRenderer
                 snapshot = CopySnapshot(streamedResponse, take, resultMapperConsumesBatches, ref copiedCount);
             }
 
-            var uiResults = resultMapper(snapshot, contextDirectory);
+            var uiResults = resultMapper(snapshot, contextDirectory, token);
             var localMatches = getLocalSnapshot?.Invoke();
             // Not just when the folder contributed rows: the global results still have to be re-ordered so
             // the folder's subfolders come before the rest of the drive. getLocalSnapshot is non-null
@@ -149,14 +165,19 @@ internal sealed class SearchStreamRenderer
                 : string.Empty;
 
             // Let pending input invalidate this query before spending a UI turn on its rows.
+            var dispatchStart = SearchPerf.Start();
+            var enteredAt = 0L;
             await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
             {
+                enteredAt = SearchPerf.Start();
                 if (searchVersion != _getSearchVersion() || token.IsCancellationRequested)
                     return;
                 onResultsUpdated(uiResults, statusText, final);
                 if (!final)
                     onReceivedCountUpdated?.Invoke(received);
             }, DispatcherPriority.Background, token).Task.ConfigureAwait(false);
+            var finishedAt = SearchPerf.Start();
+            SearchPerf.Log($"[render] dispatch final={final} queue={SearchPerf.MsBetween(dispatchStart, enteredAt):F0}ms run={SearchPerf.MsBetween(enteredAt, finishedAt):F0}ms");
         }
 
         using var pumpCts = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -232,9 +253,10 @@ internal sealed class SearchStreamRenderer
         // the client only needs the union before its final sort. Skipped when the caller narrowed the
         // search itself (path mode, explicit folder scope): those scopes are what the user asked for.
         // Owned outside the try so a failing main query still drains it instead of leaving the pipe open.
-        var priorityTask = priorityRoots is { Count: > 0 } && !bypassExclusions && scopeDirective is not { Folders.Count: > 0 }
+        var priorityTask = priorityRoots is { Count: > 0 }
+            && ScopedSearchRunner.ShouldRunPriorityRoots(query, searchScope, scopeDirective, bypassExclusions)
             ? ScopedSearchRunner.RunPriorityRootsAsync(
-                _searchService, priorityRoots, query, PriorityRootResultLimit, appLimit, Accumulate, token, fileTypeRule)
+                _searchService, priorityRoots, query, PriorityRootResultLimit, appLimit, Accumulate, token, category, fileTypeRule)
             : null;
         Task? shortcutTask = null;
 
@@ -247,7 +269,7 @@ internal sealed class SearchStreamRenderer
                     {
                         if (!token.IsCancellationRequested && searchVersion == _getSearchVersion())
                             onLocalServiceUnavailable?.Invoke();
-                    })), bypassExclusions, token, fileTypeRule).ConfigureAwait(false);
+                    })), bypassExclusions, token, category, fileTypeRule).ConfigureAwait(false);
             }
             else
             {
@@ -255,7 +277,7 @@ internal sealed class SearchStreamRenderer
                 {
                     if (!token.IsCancellationRequested && searchVersion == _getSearchVersion())
                         onLocalServiceUnavailable?.Invoke();
-                })), bypassExclusions, fileTypeRule: fileTypeRule).ConfigureAwait(false);
+                })), bypassExclusions, category: category, fileTypeRule: fileTypeRule).ConfigureAwait(false);
             }
 
             token.ThrowIfCancellationRequested();
@@ -266,7 +288,7 @@ internal sealed class SearchStreamRenderer
             // exclusion-rule build and a second scan of every drive and share.
             shortcutTask = runShortcutSupplement && Volatile.Read(ref shortcutSurfaced) == 0
                 ? ScopedSearchRunner.RunShortcutSupplementAsync(
-                    _searchService, query, ShortcutSupplementLimit, appLimit, Accumulate, token, fileTypeRule)
+                    _searchService, query, ShortcutSupplementLimit, appLimit, Accumulate, token, category, fileTypeRule)
                 : null;
 
             if (priorityTask != null)
@@ -320,7 +342,20 @@ internal sealed class SearchStreamRenderer
             }
         }
 
-        await RenderSnapshotAsync(final: true, int.MaxValue).ConfigureAwait(false);
+        await RenderWithLateResultsAsync(final => RenderSnapshotAsync(final, int.MaxValue), instantSearchTask, token).ConfigureAwait(false);
+        SearchPerf.Log($"[stream] results={Volatile.Read(ref streamedCount)} lastArrival={Volatile.Read(ref lastArrivalMs)}ms wall={SearchPerf.Ms(perfStart):F0}ms consume={SearchPerf.MsFromTicks(Volatile.Read(ref consumeTicks)):F0}ms");
+    }
+
+    internal static async Task RenderWithLateResultsAsync(Func<bool, Task> render, Task? pendingResults, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var pending = pendingResults is { IsCompleted: false };
+        await render(!pending).ConfigureAwait(false);
+        if (!pending) return;
+
+        await pendingResults!.WaitAsync(token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        await render(true).ConfigureAwait(false);
     }
 
     internal static List<SearchResult> CopySnapshot(

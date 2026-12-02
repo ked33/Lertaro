@@ -177,10 +177,11 @@ public class InlineSearchWindowPositioner
 
         var isResultsVisible = _window.ResultsPanelControl.Visibility == Visibility.Visible;
 
-        // Which application this dock belongs to, and so which remembered drag displacement applies to it.
-        // Read from the tracker's cached answer: resolving a process name is a query into another process,
-        // and this is the thread that places the card.
-        var hostKey = tracker.IsDesktop ? InlineCardDragOffset.DesktopHost : tracker.ActiveProcessName;
+        // Which bucket this dock's remembered drag displacement lives in -- one per application, with a dialog
+        // kept apart from its own process's plain windows. Read from the tracker's cached answer: resolving a
+        // process name is a query into another process, and this is the thread that places the card.
+        // ResetUserDrag below builds the same key, so a reset cannot miss a bucket this pass wrote to.
+        var hostKey = InlineCardDragOffset.HostKeyFor(tracker.ActiveProcessName, tracker.IsDesktop, tracker.IsActiveWindowDialog);
 
         var hasValidRect = false;
         var rect = new Core.Hook.ExplorerTracker.RECT();
@@ -230,14 +231,6 @@ public class InlineSearchWindowPositioner
             _window.UpdateLayout();
         }
 
-        // Exterior docking needs only the native frame. Probe foreign controls asynchronously only for
-        // the inside fallback, where the file-list corner keeps the address and filename fields clear.
-        var geometry = hasValidRect && outsideDock == null
-            ? _geometry.Request(tracker.ActiveHwnd, rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top)
-            : default;
-        var anchor = geometry.Anchor;
-        var fileList = geometry.FileList;
-
         var windowHeight = double.IsNaN(_window.Height) || _window.Height <= 0
             ? (_window.ActualHeight > 0 ? _window.ActualHeight : 550.0)
             : _window.Height;
@@ -249,6 +242,14 @@ public class InlineSearchWindowPositioner
             outsideDock = InlineDialogDock.Find(rect, workingArea, windowWidth * targetDpiScaleX,
                 windowHeight * targetDpiScaleY, 200 * targetDpiScaleX,
                 0, 0, 4 * targetDpiScaleX);
+
+        // Exterior docking needs only the native frame. Probe foreign controls asynchronously only for
+        // the inside fallback, where the file-list corner keeps the address and filename fields clear.
+        var geometry = hasValidRect && tracker.IsActiveWindowDialog && outsideDock == null
+            ? _geometry.Request(tracker.ActiveHwnd, rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top)
+            : default;
+        var anchor = geometry.Anchor;
+        var fileList = geometry.FileList;
 
         if (_hasCachedInputs
             && _cachedActiveHwnd == tracker.ActiveHwnd
@@ -476,12 +477,19 @@ public class InlineSearchWindowPositioner
         }
     }
 
+    /// <summary>Freezes the dock the user is dragging away from, the moment the logo's drag starts.</summary>
+    /// <remarks>
+    /// Wired to the search box logo alongside <see cref="RememberUserDrag"/>, and it is what stops a placement
+    /// pass for another window -- a dialog opening, closing, or being measured mid-drag -- from re-labelling the
+    /// travel this gesture records. See InlineCardDragOffset.RememberDrag for what that mislabel cost.
+    /// </remarks>
+    public void BeginUserDrag() => _dragOffset.BeginDrag();
+
     /// <summary>Records a drag the user has just finished, so the card keeps the position they left it at.</summary>
     /// <remarks>
     /// Wired to the search box logo's own drag (see InlineSearchWindow's constructor). Measured against the
-    /// dock position the last positioning pass applied, which is exactly what a displacement is relative to,
-    /// and kept for the host that pass docked to -- a drag performed in one application never moves the card
-    /// in another.
+    /// dock position the drag started from, which is exactly what a displacement is relative to, and kept for
+    /// the host that dock belongs to -- a drag performed in one application never moves the card in another.
     /// </remarks>
     public void RememberUserDrag() => _dragOffset.RememberDrag();
 
@@ -497,7 +505,7 @@ public class InlineSearchWindowPositioner
     public void ResetUserDrag()
     {
         var tracker = _window.Manager.ExplorerTracker;
-        _dragOffset.ClearFor(tracker.IsDesktop ? InlineCardDragOffset.DesktopHost : tracker.ActiveProcessName);
+        _dragOffset.ClearFor(InlineCardDragOffset.HostKeyFor(tracker.ActiveProcessName, tracker.IsDesktop, tracker.IsActiveWindowDialog));
         _hasCachedInputs = false;
         PositionWindowCore();
     }
@@ -510,25 +518,14 @@ public class InlineSearchWindowPositioner
             : Math.Min(Math.Max(200, customWidth), availableWidth);
 
     /// <summary>
-    /// Where the card's window starts horizontally, in physical pixels.
-    /// </summary>
-    /// <remarks>
-    /// Below the window there is one answer for every host: centered under it, the taskbar allowed to be
-    /// covered. Over it the card's VISIBLE top-right corner meets one named edge -- the dialog's own file list
-    /// where it can see one, the field the card feeds where only that is known, the window's own right edge
-    /// where neither is -- and each of them pays the window's transparent margin back to get the window
-    /// position that puts the visible edge there. A plain window has no list to name because its dock rect
-    /// already IS its file list, so it takes the last rung and a card over Total Commander and a card over a
-    /// Save dialog behave alike. That is also why nothing here needs to know whether the window is a dialog.
+    /// Calculates the card's horizontal position in physical pixels. Below a host, center it and allow
+    /// taskbar overlap. Above a host, align the visible right edge to the file list, then the target input
+    /// field, then the host rectangle, subtracting transparent margins.
     ///
-    /// The last rung used to center the card on the dialog instead, and that was a different answer rather
-    /// than a weaker one: any dialog left unmeasured -- by an adapter that cannot see its file list, or by one
-    /// chosen in the instant before it could be -- then sat across the middle of the address bar, and snapped
-    /// to the corner whenever the measurement finally arrived. Measured on Rimage's 添加文件夹, the content
-    /// pane's right edge is 1204 against the dialog's own 1205, so the corner is where the weaker answer
-    /// belongs too. WPS is the case that earned the field rung and keeps it: its dialog is 960px wide with
-    /// the file-name box starting 300px in, so centering parked the card's left edge 143px off the box.
-    /// </remarks>
+    /// Using the right edge at every fallback level avoids a jump from centered to corner-aligned when
+    /// delayed measurements arrive. The input-field fallback matters for WPS, whose filename field starts
+    /// well inside its dialog.
+    /// </summary>
     internal static double CalculatePhysLeft(
         bool hangsBelow,
         Core.Hook.ExplorerTracker.RECT dock,

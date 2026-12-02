@@ -7,8 +7,86 @@ namespace Lertaro.App.Tests.ViewModels.Search;
 [TestClass]
 public sealed class SearchResultsReconcilerTests
 {
+    [TestMethod]
+    public void Replace_RetainedRowRefreshesAsyncActionAndPreviewPolicy()
+    {
+        var original = Result("flow-preview:entry");
+        var updated = Result("flow-preview:entry");
+        Func<ValueTask<bool>> execute = () => ValueTask.FromResult(false);
+        updated.InstantResultOnExecuteAsync = execute;
+        updated.SuppressPreview = true;
+        var rows = new ObservableRangeCollection<AppSearchResult> { original };
+
+        SearchResultsReconciler.Replace(rows, [updated], original, _ => { });
+
+        Assert.AreSame(original, rows[0]);
+        Assert.AreSame(execute, rows[0].InstantResultOnExecuteAsync);
+        Assert.IsFalse(rows[0].CanPreview);
+    }
+
+    [TestMethod]
+    public void Replace_SelectedRowRemoved_SelectsTheRetainedLiveInstance()
+    {
+        var retained = Result(@"Z:\a", query: "r");
+        var removed = Result(@"Z:\b", query: "r");
+        var results = new ObservableRangeCollection<AppSearchResult> { retained, removed };
+        var selected = removed;
+
+        SearchResultsReconciler.Replace(results, [Result(@"Z:\a", query: "ra")], removed, row => selected = row);
+
+        Assert.AreSame(retained, selected);
+        Assert.Contains(selected, results);
+        Assert.AreEqual("ra", retained.SearchQuery);
+    }
+
+    [TestMethod]
+    public void Replace_UnchangedCollectionWithoutSelection_SelectsAnExistingRow()
+    {
+        var retained = Result(@"Z:\a");
+        var results = new ObservableRangeCollection<AppSearchResult> { retained };
+        AppSearchResult? selected = null;
+        var changes = 0;
+        results.CollectionChanged += (_, _) => changes++;
+
+        SearchResultsReconciler.Replace(results, [Result(@"Z:\a")], null, row => selected = row);
+
+        Assert.AreEqual(0, changes, "No collection event is available to repair selection later.");
+        Assert.AreSame(retained, selected);
+    }
+
+    [TestMethod]
+    public void Replace_LargeUnchangedIdentity_PreservesSelectionAndUpdatesHighlightAndAction()
+    {
+        var before = Enumerable.Range(0, 600).Select(i => Result($@"Z:\report{i}", query: "r")).ToArray();
+        var after = Enumerable.Range(0, 600).Select(i => Result($@"Z:\report{i}", query: "report")).ToArray();
+        after[300].InstantResultActionArgument = "new argument";
+        var collection = new ObservableRangeCollection<AppSearchResult>();
+        collection.ReplaceRange(before);
+        var selectionChanged = false;
+        SearchResultsReconciler.Replace(collection, after, before[300], _ => selectionChanged = true);
+        Assert.IsFalse(selectionChanged);
+        Assert.AreSame(before[300], collection[300]);
+        Assert.AreEqual("report", collection[300].SearchQuery);
+        Assert.AreEqual("new argument", collection[300].InstantResultActionArgument);
+    }
+
     private static AppSearchResult Result(string path, string name = "n", string kind = "File", string query = "") =>
         new() { FullPath = path, Name = name, ResultKind = kind, SearchQuery = query };
+
+    [TestMethod]
+    public void Replace_ChangedMetadata_ReplacesTheRowSoCachedDateAndColumnsRefresh()
+    {
+        var previous = Result(@"Z:\report.txt");
+        previous.Metadata = new(1, DateTime.MinValue, new DateTime(2026, 1, 1), DateTime.MinValue);
+        _ = previous.DateModified;
+        var current = Result(@"Z:\report.txt");
+        current.Metadata = new(20, DateTime.MinValue, new DateTime(2026, 11, 10), DateTime.MinValue);
+        var collection = new ObservableRangeCollection<AppSearchResult> { previous };
+        SearchResultsReconciler.Replace(collection, [current], previous, _ => { });
+        Assert.AreSame(current, collection[0]);
+        Assert.AreEqual(20L, collection[0].Metadata.Size);
+        Assert.AreEqual(new DateTime(2026, 11, 10), collection[0].DateModified);
+    }
 
     [TestMethod]
     public void Replace_UpdatesCollectionToNewResults()

@@ -33,6 +33,8 @@ internal static class SearchFilterShortcutValidation
             && mods == WpfUiHelper.GetWpfModifier(settings.SelectJumpModifier)
             && (key is >= Key.D1 and <= Key.D9 || key is >= Key.NumPad1 and <= Key.NumPad9))
             return Text("ResultShortcut");
+        if (Views.QuickSearchWindow.Helpers.QuickSearchWindowInputHandler.CategoryCycleDelta(settings.CycleCategoryHotkey, mods, key) != 0)
+            return BuiltinName(nameof(HotkeyPageSettings.CycleCategoryHotkey));
         foreach (var property in typeof(HotkeyPageSettings).GetProperties())
             if (property.PropertyType == typeof(string) && property.Name.EndsWith("Hotkey")
                 && WpfUiHelper.MatchesHotkey(property.GetValue(settings) as string, mods, key))
@@ -52,6 +54,7 @@ internal static class SearchFilterShortcutValidation
         "ToggleWindowHotkey" => "Hotkeys_ToggleLabel", "QuickSwitchHotkey" => "Hotkeys_QuickSwitchLabel",
         "NextItemHotkey" => "Hotkeys_SelectNextItem", "PreviousItemHotkey" => "Hotkeys_SelectPreviousItem",
         "ActionsMenuHotkey" => "Hotkeys_SelectActions", "CompleteFromSelectionHotkey" => "Hotkeys_SelectComplete",
+        "CycleCategoryHotkey" => "Hotkeys_CycleCategory",
         "QuickLookHotkey" => "Hotkeys_SelectQuickLook", "KeywordHistoryPreviousHotkey" => "Hotkeys_KeywordHistoryPrevious",
         "KeywordHistoryNextHotkey" => "Hotkeys_KeywordHistoryNext", "KeywordHistoryDeleteHotkey" => "Hotkeys_KeywordHistoryDelete",
         "OpenFullWindowHotkey" => "Hotkeys_OpenFullWindow", "StayOpenHotkey" => "Hotkeys_StayOpen",

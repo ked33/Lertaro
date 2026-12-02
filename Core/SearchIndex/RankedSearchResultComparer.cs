@@ -1,9 +1,9 @@
 namespace Lertaro.Core.SearchIndex;
 
 /// <summary>
-/// Full-window V3 ordering over pre-decorated <see cref="SearchResult"/> rows. Mirrors
-/// <see cref="RankKeyComparer"/> exactly (with <c>TypeRank = 0</c> and <c>IsHistoryOnly = false</c>) so the
-/// quick and full windows preserve pairwise order across shared candidates.
+/// Full-window V3 ordering over precomputed <see cref="SearchResult"/> fields. Uses the same
+/// section, grade, priority, and history order as <see cref="RankKeyComparer"/>. Unlike Quick Search,
+/// it has no type order or history-slot cap and compares packed match-quality values.
 /// </summary>
 public sealed class RankedSearchResultComparer : IComparer<SearchResult>
 {
@@ -18,6 +18,24 @@ public sealed class RankedSearchResultComparer : IComparer<SearchResult>
         if (y == null)
             return 1;
 
+        // Fast path: everything before the history tie is packed into RankOrderKey by Decorate, and the
+        // history tie is non-zero only for a row with a real history band (rare in a broad result set).
+        // Zero on either side means "not decorated", whose order this class defines through the slow path.
+        var keyX = x.RankOrderKey;
+        var keyY = y.RankOrderKey;
+        if (keyX != 0 && keyY != 0 && x.HistoryTie == 0 && y.HistoryTie == 0)
+        {
+            var byKey = keyX.CompareTo(keyY);
+            return byKey != 0 ? byKey : RankPolicy.CompareCommonTail(TailOf(x), TailOf(y));
+        }
+
+        return CompareSlow(x, y);
+    }
+
+    // The original field-by-field ordering. Kept as the definition of what RankOrderKey packs, and the
+    // path every pair takes when a row carries a history tie.
+    internal int CompareSlow(SearchResult x, SearchResult y)
+    {
         var sectionX = SectionOf(x);
         var sectionY = SectionOf(y);
         var c = ((byte)sectionX).CompareTo((byte)sectionY);

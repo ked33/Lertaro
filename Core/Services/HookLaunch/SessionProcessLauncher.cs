@@ -6,22 +6,13 @@ using static Lertaro.Core.Services.HookLaunch.HookLaunchNativeMethods;
 namespace Lertaro.Core.Services.HookLaunch;
 
 /// <summary>
-/// Starts a process inside someone else's logon session, as that session's own user.
-/// </summary>
-/// <remarks>
-/// Only the LocalSystem <c>--service</c> process can do this: <c>WTSQueryUserToken</c> needs
-/// SeTcbPrivilege, and handing the child the session's token rather than the service's own is what keeps
-/// a launched process from being an artifact of the service's privileges. <paramref name="requestElevation"/>
-/// swaps in the UAC-linked admin token, which is how an elevated child is obtained without ever showing a
-/// consent prompt -- the session user is genuinely an administrator, so there is no one to ask. A request
-/// can only ever downgrade, never escalate: when the session's user is not an administrator the launch is
-/// refused rather than quietly started unelevated, because the callers that ask for elevation cannot work
-/// without it and would otherwise fail silently after the caller has already been told to exit.
+/// Starts a process in another logon session using that session's user token. Only the LocalSystem service
+/// can call WTSQueryUserToken with SeTcbPrivilege. Requested elevation uses the user's linked
+/// administrator token; refuse if the user is not an administrator. HookLaunchBroker may retry unelevated.
 ///
-/// Lifted out of <see cref="HookProcessBroker"/>, which layers "one live hook per session" on top of this.
-/// The update applier needs the same launch with different bookkeeping -- a detached applier must never be
-/// deduped away because a hook happens to be running.
-/// </remarks>
+/// HookProcessBroker adds per-session Hook deduplication. Update-applier launches use this primitive
+/// directly and must not be suppressed by an existing Hook.
+/// </summary>
 public static class SessionProcessLauncher
 {
     /// <param name="detachFromConsole">
@@ -50,19 +41,25 @@ public static class SessionProcessLauncher
             }
 
             var launchToken = userToken;
+            var tokenSource = "session";
             if (requestElevation)
             {
                 // The caller needs an elevated child and cannot act without one -- the updater refuses to run
                 // unelevated anyway, and starting it unelevated only turns a clear refusal into a silent
                 // no-op (the App has already been told to quit, and nothing replaced it).
-                if (TryGetLinkedToken(userToken, out linkedToken) && IsTokenAdmin(linkedToken))
-                    launchToken = linkedToken;
-                else if (IsTokenAdmin(userToken))
-                    launchToken = userToken; // UAC disabled but genuinely an admin account
-                else
+                var hasLinkedToken = TryGetLinkedToken(userToken, out linkedToken);
+                switch (DecideElevatedToken(hasLinkedToken && IsTokenAdmin(linkedToken), IsTokenAdmin(userToken)))
                 {
-                    error = $"The session's user is not an administrator, so an elevated launch was refused (session {sessionId}).";
-                    return false;
+                    case ElevatedToken.LinkedAdminToken:
+                        launchToken = linkedToken;
+                        tokenSource = "linked-admin";
+                        break;
+                    case ElevatedToken.OwnTokenIsElevated:
+                        tokenSource = "own-token-reads-admin"; // UAC disabled but genuinely an admin account
+                        break;
+                    default:
+                        error = $"The session's user is not an administrator, so an elevated launch was refused (session {sessionId}).";
+                        return false;
                 }
             }
 
@@ -102,6 +99,20 @@ public static class SessionProcessLauncher
             if (processInfo.hProcess != IntPtr.Zero) CloseHandle(processInfo.hProcess);
             if (processInfo.hThread != IntPtr.Zero) CloseHandle(processInfo.hThread);
 
+            // What was asked for, which token answered, and what the child actually came out as. The role and
+            // the label are different facts and only the label decides UIPI: a launch can be granted the linked
+            // administrator token, report itself as elevated, and still land at Medium -- which is exactly the
+            // shape of "the card appears but the path never arrives", and until now the caller only heard
+            // success. Read both before the handles close.
+            var childRid = ElevationManager.TryGetIntegrityRid(pid);
+            var tokenRead = ElevationManager.TryGetTokenIntegrityRid(launchToken, out var tokenRid);
+            Logger.Log(
+                $"[UsnService] Launched PID {pid} ({Path.GetFileName(exePath)} {arguments}) in session {sessionId}: "
+                + $"asked={(requestElevation ? "elevated" : "session level")}, source={tokenSource}, "
+                + $"token={(tokenRead ? ElevationManager.IntegrityName(tokenRid) : "unreadable")}, "
+                + $"child={(childRid is { } level ? $"{ElevationManager.IntegrityName(level)} (0x{level:x})" : "unreadable")}.",
+                LaunchVerdict(requestElevation, childRid is { } child && ElevationManager.IsHighRid(child)));
+
             return true;
         }
         catch (Exception ex)
@@ -116,6 +127,56 @@ public static class SessionProcessLauncher
             if (primaryToken != IntPtr.Zero) CloseHandle(primaryToken);
             if (linkedToken != IntPtr.Zero) CloseHandle(linkedToken);
             if (userToken != IntPtr.Zero) CloseHandle(userToken);
+        }
+    }
+
+    /// <summary>
+    /// Which token an elevation request may hand the child, given what the session's own token is linked to.
+    /// A refusal is not a failure of the launch machinery: it means this session simply has no administrator
+    /// to hand over, so only a caller that cannot work unelevated should treat it as fatal.
+    /// </summary>
+    internal enum ElevatedToken
+    {
+        LinkedAdminToken,
+        OwnTokenIsElevated,
+        Refused,
+    }
+
+    internal static ElevatedToken DecideElevatedToken(bool linkedTokenIsAdmin, bool ownTokenIsAdmin)
+        => linkedTokenIsAdmin ? ElevatedToken.LinkedAdminToken
+            : ownTokenIsAdmin ? ElevatedToken.OwnTokenIsElevated
+            : ElevatedToken.Refused;
+
+    /// <summary>
+    /// How loudly to report a launch that succeeded. An elevated request whose child did not come out at High
+    /// integrity is the one worth raising: whatever the token says about administrators, that child cannot send
+    /// a message to an elevated window, and the caller is still being told success because the process exists.
+    /// </summary>
+    internal static LogLevel LaunchVerdict(bool requestElevation, bool childIsHighIntegrity)
+        => requestElevation && !childIsHighIntegrity ? LogLevel.Warn : LogLevel.Info;
+
+    /// <summary>
+    /// Whether an elevated launch would be granted for this session, asked without starting anything: the
+    /// same <see cref="DecideElevatedToken"/> answer <see cref="TryLaunch"/> would reach. A caller that
+    /// already holds a live child uses this to avoid disturbing it for an elevation the session cannot give.
+    /// </summary>
+    internal static bool CanGrantElevation(int sessionId)
+    {
+        EnableTcbPrivilege();
+        if (!WTSQueryUserToken((uint)sessionId, out var userToken))
+            return false;
+
+        var linkedToken = IntPtr.Zero;
+        try
+        {
+            var hasLinkedToken = TryGetLinkedToken(userToken, out linkedToken);
+            return DecideElevatedToken(hasLinkedToken && IsTokenAdmin(linkedToken), IsTokenAdmin(userToken))
+                != ElevatedToken.Refused;
+        }
+        finally
+        {
+            if (linkedToken != IntPtr.Zero) CloseHandle(linkedToken);
+            CloseHandle(userToken);
         }
     }
 

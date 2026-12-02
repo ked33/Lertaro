@@ -8,6 +8,35 @@ namespace Lertaro.App.Tests.ViewModels.Search.Mapping;
 [TestClass]
 public sealed class StreamingResultAccumulatorTests
 {
+    [TestMethod]
+    public void AbsorbBatch_CancelledWhileReading_StopsBeforeBuildingTheRest()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var source = new CancellingRows(cancellation);
+        var accumulator = new StreamingResultAccumulator("report", resolveQueriedDirectory: _ => null);
+
+        Assert.ThrowsExactly<OperationCanceledException>(() => accumulator.AbsorbBatch(source, cancellation.Token));
+
+        Assert.AreEqual(3, source.Reads);
+        Assert.IsEmpty(accumulator.Rows, "A cancelled batch must never be published.");
+    }
+
+    private sealed class CancellingRows(CancellationTokenSource cancellation) : IReadOnlyList<SearchResult>
+    {
+        public int Count => 50_000;
+        public int Reads { get; private set; }
+        public SearchResult this[int index]
+        {
+            get
+            {
+                if (++Reads == 3) cancellation.Cancel();
+                return Result($@"Z:\report{index}.txt");
+            }
+        }
+        public IEnumerator<SearchResult> GetEnumerator() => throw new NotSupportedException();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     // A resolver that demotes one path and leaves everything else normal.
     private static Func<string, bool, PriorityVerdict> Low(string demoted) => (path, _) =>
         path.Equals(demoted, StringComparison.OrdinalIgnoreCase)
@@ -35,6 +64,39 @@ public sealed class StreamingResultAccumulatorTests
         var rows = accumulator.Absorb(Arrivals(@"D:\aaaaaa", @"D:\a", @"D:\aaa"));
 
         CollectionAssert.AreEqual(new[] { @"D:\a", @"D:\aaa", @"D:\aaaaaa" }, Paths(rows));
+    }
+
+    // The full window's last batch is the whole result set, sorted in parallel blocks and merged. The merged
+    // order has to be exactly the one a single-threaded sort gives: later paints and every scroll position
+    // assume one stable, fully ordered list.
+    [TestMethod]
+    public void AbsorbBatch_AboveTheParallelThreshold_MatchesASingleThreadedSort()
+    {
+        const int count = 45_000;
+        var arrivals = new List<SearchResult>(count);
+        for (var i = 0; i < count; i++)
+        {
+            var name = (i % 3) switch
+            {
+                0 => $"report_{i:D6}.txt",
+                1 => $"项目报告{i:D6}.docx",
+                _ => $"example_{i:D6}.log",
+            };
+            var row = Result($@"D:\dir{i % 500:D3}\{name}");
+            // Distinct quality keys, so no pair falls through to the name tail and the expected order is
+            // unambiguous.
+            row.RankSortKey = ((ulong)(i + 1) << 32) | 1UL;
+            arrivals.Add(row);
+        }
+
+        var accumulator = new StreamingResultAccumulator("report");
+        accumulator.UseRankContext(new RankContext(null));
+        var rows = accumulator.AbsorbBatch(arrivals);
+
+        var expected = new List<SearchResult>(arrivals);
+        expected.Sort(RankedSearchResultComparer.Instance);
+
+        CollectionAssert.AreEqual(expected.Select(r => r.Path).ToList(), rows.Select(r => r.FullPath).ToList());
     }
 
     // The full window's index-rule ranking: a demoted path sinks to the low-priority section however it
@@ -299,18 +361,33 @@ public sealed class StreamingResultAccumulatorTests
     }
 
     [TestMethod]
-    public void Absorb_ReusesOneOutputBuffer()
+    public void Absorb_NextBatchDoesNotMutateAPublishedList()
     {
-        // A fresh multi-megabyte list per paint would be a large-object allocation several times a
-        // second on a big search. Safe because the render pump waits for the UI to finish applying one
-        // paint before computing the next, so no synchronous consumer ever overlaps a call.
         var accumulator = new StreamingResultAccumulator("a");
         var growing = Arrivals(@"D:\aa");
         var first = accumulator.Absorb(growing);
+        using var reader = first.GetEnumerator();
+        Assert.IsTrue(reader.MoveNext());
 
-        growing.Add(Result(@"D:\aaa"));
+        growing.Add(Result(@"D:\a"));
+        var second = accumulator.Absorb(growing);
 
-        Assert.AreSame(first, accumulator.Absorb(growing));
+        Assert.IsFalse(reader.MoveNext(), "Reading the displayed snapshot must survive the next merge.");
+        CollectionAssert.AreEqual(new[] { @"D:\aa" }, Paths(first));
+        CollectionAssert.AreEqual(new[] { @"D:\a", @"D:\aa" }, Paths(second));
+        Assert.AreSame(first[0], second[1]);
+    }
+
+    [TestMethod]
+    public void Absorb_ClearingPublishedResultsDoesNotClearTheProducer()
+    {
+        var accumulator = new StreamingResultAccumulator("a");
+        var first = accumulator.AbsorbBatch(Arrivals(@"D:\a"));
+        first.Clear();
+
+        var second = accumulator.AbsorbBatch(Arrivals(@"D:\aa"));
+
+        CollectionAssert.AreEqual(new[] { @"D:\a", @"D:\aa" }, Paths(second));
     }
 
     [TestMethod]
@@ -431,15 +508,14 @@ public sealed class StreamingResultAccumulatorTests
     [TestMethod]
     public void QueueContentPrefix_AfterTheSearchSettles_AnEmptyAbsorbAppliesIt()
     {
-        // No further batch is coming once the file search has answered, so the append takes the prefix up
-        // by absorbing nothing at all -- and the view must still be handed the same list it had before.
+        // A late content batch publishes another snapshot without changing the previous answer.
         var accumulator = new StreamingResultAccumulator("a");
         var rows = accumulator.Absorb(Arrivals(@"D:\aaa"));
 
         accumulator.QueueContentPrefix(ContentRows(@"D:\hit.md"));
         var after = accumulator.AbsorbBatch(new List<SearchResult>());
 
-        Assert.AreSame(rows, after);
+        CollectionAssert.AreEqual(new[] { @"D:\aaa" }, Paths(rows));
         CollectionAssert.AreEqual(new[] { @"D:\hit.md", @"D:\aaa" }, Paths(after));
         Assert.AreEqual(0, accumulator.FirstChangedIndex);
     }

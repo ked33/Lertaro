@@ -8,34 +8,34 @@ namespace Lertaro.Plugins.CoreExtensions.FileDialog;
 // Native input is kept outside the completion loop so retries can be covered without sending desktop keys.
 internal static class StandardDialogNavigation
 {
-    internal static bool Navigate(IntPtr hwnd, string target, Func<string?> readPath, CancellationToken token)
+    internal static bool Navigate(IntPtr hwnd, string target, Func<string?> readPath, CancellationToken token,
+        Action waitForEdit, Func<IntPtr> foregroundWindow, bool hasAddressBar)
     {
         if (string.IsNullOrWhiteSpace(target) || !Path.IsPathFullyQualified(target) || target.Contains('\0')) return false;
         GetWindowThreadProcessId(hwnd, out var pid);
         bool IsCurrent() => !token.IsCancellationRequested && IsWindow(hwnd)
             && GetWindowThreadProcessId(hwnd, out var currentPid) != 0 && currentPid == pid
-            && GetForegroundWindow() == hwnd && IsWindowEnabled(hwnd);
+            && DialogEditVerifier.IsForegroundOrOwner(hwnd, foregroundWindow()) && IsWindowEnabled(hwnd);
 
         if (!IsCurrent()) return false;
-        if (!Path.EndsInDirectorySeparator(target))
+        if (!Path.EndsInDirectorySeparator(target) || !hasAddressBar)
         {
-            // File results keep their established Open/Save semantics. Never guess a filename control
-            // from enumeration order: address/search edits may precede it on modern Windows.
+            // Some modern folder pickers have no address band. Their folder field is the only target.
             var edit = FindEdit(hwnd, 1148);
             if (edit == IntPtr.Zero) edit = FindEdit(hwnd, 1001);
-            for (var attempt = 0; attempt < 10 && IsCurrent(); attempt++)
-            {
-                if (ModifiersReleased() && FocusEdit(edit) && IsCurrent() && WriteAndReadBack(edit, target))
-                    return IsCurrent() && ModifiersReleased() && HasFocus(edit) && SendKeys(0x0D);
-                Thread.Sleep(50);
-            }
-            return false;
+            if (edit == IntPtr.Zero) edit = FindEdit(hwnd, 1152);
+            if (edit == IntPtr.Zero || !IsCurrent() || !WriteAndReadBack(edit, target)) return false;
+            waitForEdit();
+            if (!IsCurrent() || !DialogEditVerifier.CanSubmit(hwnd, edit, target, foregroundWindow)
+                || token.IsCancellationRequested) return false;
+            return PostMessage(edit, 0x0100, (IntPtr)0x0D, IntPtr.Zero)
+                && PostMessage(edit, 0x0101, (IntPtr)0x0D, IntPtr.Zero);
         }
 
         var addressRequested = false;
         bool Submit()
         {
-            if (!IsCurrent() || !ModifiersReleased()) return false;
+            if (!IsCurrent() || foregroundWindow() != hwnd || !ModifiersReleased()) return false;
             var edit = FindEdit(hwnd, 0xA205, visibleOnly: true);
             if (edit == IntPtr.Zero || !HasFocus(edit))
             {
@@ -47,11 +47,12 @@ internal static class StandardDialogNavigation
                 return false;
             }
             if (!WriteAndReadBack(edit, target)) return false;
-            return IsCurrent() && ModifiersReleased() && HasFocus(edit) && SendKeys(0x0D);
+            return DialogEditVerifier.CanSubmit(hwnd, edit, target, foregroundWindow) && IsCurrent()
+                && foregroundWindow() == hwnd && ModifiersReleased() && HasFocus(edit) && SendKeys(0x0D);
         }
 
         var result = NavigateFolder(target, IsCurrent, readPath, Submit, token);
-        if (result && IsCurrent())
+        if (result && IsCurrent() && foregroundWindow() == hwnd)
         {
             var edit = FindEdit(hwnd, 1148);
             if (edit == IntPtr.Zero) edit = FindEdit(hwnd, 1001);
@@ -194,7 +195,7 @@ internal static class StandardDialogNavigation
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
-    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint threadId, ref GuiThreadInfo info);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);

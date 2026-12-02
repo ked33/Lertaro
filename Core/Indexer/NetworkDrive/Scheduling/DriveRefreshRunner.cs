@@ -3,9 +3,7 @@ using System.Diagnostics;
 using Lertaro.Core.Indexer.NetworkDrive.Walk;
 namespace Lertaro.Core.Indexer.NetworkDrive.Scheduling;
 
-// The actual per-drive scan pass, extracted out of Scheduler (composition, not a partial class) to keep
-// that type's files under the project's line limit. Takes Scheduler's own status/checkpoint/completion
-// callbacks as explicit parameters rather than reaching into Scheduler's private fields.
+// Runs one drive scan using Scheduler's supplied status, checkpoint, and completion callbacks.
 internal static class DriveRefreshRunner
 {
     public static void RefreshDrive(
@@ -24,11 +22,13 @@ internal static class DriveRefreshRunner
         // its root as empty rather than throwing loudly -- TreeBuilder.WalkDirectory just CountErrors and
         // returns, so the walk below "succeeds" with a near-empty store (just the root record), and would
         // unconditionally overwrite a good, previously-built cache with it. Bailing out here before
-        // touching status/building anything leaves the existing cache and status completely untouched,
-        // so it just gets picked up again next scheduled/manual refresh once the drive is back.
+        // building anything preserves the existing cache. The queued/manual refresh may already have
+        // set pending/indexing, so also leave that busy state: otherwise one offline root prevents
+        // every other drive from being refreshed manually.
         if (!Directory.Exists(physicalRoot))
         {
             Logger.Log($"[NetworkIndexer] {drive}: root is currently unreachable, skipping this refresh (existing cache left untouched).", LogLevel.Warn);
+            setStatus(drive, "error", null, new DirectoryNotFoundException().Message);
             return;
         }
 
@@ -61,7 +61,7 @@ internal static class DriveRefreshRunner
             var uncaptured = index.EnumerateErrors > 0;
             if (uncaptured)
             {
-                Logger.Log($"[NetworkIndexer] {drive}: finished with {index.Errors} error(s) ({index.EnumerateErrors} enumerate, {index.AttributeErrors} attribute); {index.EnumerateErrors} directory listing(s) were never captured -- they stay un-Listed and are marked for another pass.", LogLevel.Warn);
+                Logger.Log($"[NetworkIndexer] {drive}: finished with {index.Errors} error(s) ({index.EnumerateErrors} enumerate, {index.AttributeErrors} attribute); {index.EnumerateErrors} directory listing(s) were never captured -- the drive is marked for another pass.", LogLevel.Warn);
                 // Marker BEFORE the cache write: interrupted between the two, a stale marker only costs
                 // one extra incremental pass, while a missing one would hide these directories behind
                 // "complete" again.

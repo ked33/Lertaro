@@ -5,10 +5,7 @@ using Microsoft.Data.Sqlite;
 namespace Lertaro.Plugins.ContentSearch.Storage;
 
 /// <summary>
-/// Read-only metadata queries over the files table (records, discovery caches, hash
-/// lookups). Split out purely to keep ContentSearchDatabase under the repository's
-/// per-file line limit; these helpers hold no state and always operate on the one
-/// connection passed in per call.
+/// Reads file metadata, discovery caches, and content-hash lookups from the database.
 /// </summary>
 public static class DatabaseMetadataReader
 {
@@ -44,7 +41,7 @@ public static class DatabaseMetadataReader
     public static IndexedFileRecord? GetFileRecord(SqliteConnection conn, string path)
     {
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT id, path, last_modified, file_size, indexed_at, failed_at, content_hash, content_ref, missing_count FROM files WHERE path = @path LIMIT 1;";
+        cmd.CommandText = "SELECT id, path, last_modified, file_size, indexed_at, failed_at, content_hash, content_ref, missing_count FROM files WHERE path = @path COLLATE NOCASE LIMIT 1;";
         cmd.Parameters.AddWithValue("@path", path);
         using var reader = cmd.ExecuteReader();
         if (reader.Read())
@@ -81,7 +78,7 @@ public static class DatabaseMetadataReader
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT id FROM files
-            WHERE content_hash = @hash AND content_ref IS NULL AND failed_at IS NULL AND path <> @self
+            WHERE content_hash = @hash AND content_ref IS NULL AND failed_at IS NULL AND path <> @self COLLATE NOCASE
             LIMIT 1;
             """;
         cmd.Parameters.AddWithValue("@hash", contentHash);

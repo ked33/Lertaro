@@ -1,24 +1,31 @@
 using Lertaro.App.ViewModels.Search.Dispatch;
 using Lertaro.Core;
 using Lertaro.Core.Services.Search;
+using Lertaro.Core.SearchIndex.Query;
+using Lertaro.PluginSdk.Helpers;
 
 namespace Lertaro.App.ViewModels.Search;
 
-// Keeps the per-folder search fan-out out of SearchStreamRenderer so each file stays below the
-// repository's line limit. The runner owns only orchestration; SearchService still owns all index work.
+// Coordinates searches across scoped folders. SearchService owns index operations.
 internal static class ScopedSearchRunner
 {
     public const string ShortcutSupplementFilter = "*.lnk;*.url";
+
+    internal static bool ShouldRunPriorityRoots(string query, string? searchScope,
+        FileFilterScopeDirective? scopeDirective, bool bypassExclusions) =>
+        !bypassExclusions && string.IsNullOrEmpty(searchScope)
+        && scopeDirective is not { Folders.Count: > 0 } && !SearchQueryParser.Parse(query).IsPathMode;
 
     public static bool ShouldRunShortcutSupplement(
         int fileLimit,
         bool foldersOnly,
         string? searchScope,
-        FileFilterScopeDirective? scopeDirective) =>
+        FileFilterScopeDirective? scopeDirective, string query = "") =>
         fileLimit < int.MaxValue
         && !foldersOnly
         && string.IsNullOrEmpty(searchScope)
-        && scopeDirective is not { Folders.Count: > 0 };
+        && scopeDirective is not { Folders.Count: > 0 }
+        && !SearchQueryParser.Parse(query).IsPathMode;
 
     // The rows ShortcutSupplementFilter would contribute. The renderer asks whether the main query already
     // surfaced one before paying for the second pass, so these two extension lists have to stay in step.
@@ -35,7 +42,7 @@ internal static class ScopedSearchRunner
         Action<SearchResult> onResult,
         Action onLocalSearchFailed,
         bool bypassExclusions,
-        CancellationToken token, string? fileTypeRule = null)
+        CancellationToken token, SearchCategoryFilter category, string? fileTypeRule = null)
     {
         var failureReported = 0;
         void ReportLocalSearchFailedOnce()
@@ -46,7 +53,7 @@ internal static class ScopedSearchRunner
 
         var tasks = directive.Folders.Select(folder => RunFolderAsync(
             searchService, folder, query, fileLimit, appLimit, onResult,
-            ReportLocalSearchFailedOnce, bypassExclusions, directive.FilterPattern, token, fileTypeRule)).ToArray();
+            ReportLocalSearchFailedOnce, bypassExclusions, directive.FilterPattern, token, category, fileTypeRule)).ToArray();
 
         try
         {
@@ -65,6 +72,7 @@ internal static class ScopedSearchRunner
     /// The engine truncates the shared candidate pool by name relevance before the App can apply priority,
     /// so a promoted folder with ordinary names ("Readme.txt") could never reach the ranking. These rows are
     /// additive and unordered; the App re-ranks the merged set, where the priority rules put them first.
+    /// The category must match the main query, so other kinds cannot consume the per-root budget.
     /// Failures are swallowed per folder: a broken rule must not cost the query its normal results.
     /// </remarks>
     public static async Task RunPriorityRootsAsync(
@@ -74,11 +82,12 @@ internal static class ScopedSearchRunner
         int perRootLimit,
         int appLimit,
         Action<SearchResult> onResult,
-        CancellationToken token, string? fileTypeRule = null)
+        CancellationToken token,
+        SearchCategoryFilter category, string? fileTypeRule)
     {
         var tasks = roots.Select(root => RunFolderAsync(
             searchService, root, query, perRootLimit, appLimit, onResult,
-            onLocalSearchFailed: static () => { }, bypassExclusions: false, fileNameFilter: null, token, fileTypeRule)).ToArray();
+            onLocalSearchFailed: static () => { }, bypassExclusions: false, fileNameFilter: null, token, category, fileTypeRule)).ToArray();
 
         try
         {
@@ -100,7 +109,7 @@ internal static class ScopedSearchRunner
         int shortcutLimit,
         int appLimit,
         Action<SearchResult> onResult,
-        CancellationToken token, string? fileTypeRule = null)
+        CancellationToken token, SearchCategoryFilter category, string? fileTypeRule = null)
     {
         try
         {
@@ -113,7 +122,7 @@ internal static class ScopedSearchRunner
                 token,
                 onLocalSearchFailed: static () => { },
                 bypassExclusions: false,
-                fileNameFilter: ShortcutSupplementFilter, fileTypeRule: fileTypeRule).ConfigureAwait(false);
+                fileNameFilter: ShortcutSupplementFilter, category: category, fileTypeRule: fileTypeRule).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -135,13 +144,14 @@ internal static class ScopedSearchRunner
         Action onLocalSearchFailed,
         bool bypassExclusions,
         string? fileNameFilter,
-        CancellationToken token, string? fileTypeRule = null)
+        CancellationToken token,
+        SearchCategoryFilter category, string? fileTypeRule)
     {
         try
         {
             await searchService.SearchStreamingAsync(
                 query, fileLimit, appLimit, folder, onResult, token,
-                onLocalSearchFailed, bypassExclusions, fileNameFilter: fileNameFilter, fileTypeRule: fileTypeRule).ConfigureAwait(false);
+                onLocalSearchFailed, bypassExclusions, fileNameFilter: fileNameFilter, category: category, fileTypeRule: fileTypeRule).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {

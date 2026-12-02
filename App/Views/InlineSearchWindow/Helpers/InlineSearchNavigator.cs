@@ -220,6 +220,12 @@ public static class InlineSearchNavigator
     {
         var tracker = window.Manager.ExplorerTracker;
 
+        // Which branch the card's Enter takes is the whole answer to "the dialog did not switch": without
+        // this line a run that never reached the adapter looks the same as one the adapter refused.
+        Logger.Log($"[InlineSearchNavigator] Enter on '{path}' (isDir={(isDir.HasValue ? isDir.Value.ToString() : "null")})"
+            + $": dialog={tracker.IsActiveWindowDialog} explorerOrDesktop={tracker.IsExplorerOrDesktopActive}"
+            + $" hwnd=0x{tracker.ActiveHwnd.ToInt64():x}.", LogLevel.Debug);
+
         if (!forceRealOpen && path != "__SHOW_MORE__" && tracker.IsExplorerOrDesktopActive && tracker.IsActiveWindowDialog && tracker.ActiveHwnd != IntPtr.Zero)
         {
             // Only a folder-only target (WinRAR/Bandizip's own "extract to" field, see
@@ -236,17 +242,35 @@ public static class InlineSearchNavigator
                 : path;
             if (!string.IsNullOrEmpty(dialogTarget))
             {
+                // The card is what holds the keyboard here, and the adapter only confirms the path it was
+                // handed (its guarded Enter) while the dialog is the real foreground window -- so hand the
+                // foreground back to the dialog first, then navigate. This is Escape's own two steps, reused:
+                // the grant plus RestoreDialogFocus, and it clears the query on the way.
+                //
+                // Deliberately NOT NavigateDialog's restoreFocus flag, which would do the same thing on the
+                // Hook's single worker: that flag also refuses to navigate at all unless the dialog is already
+                // the foreground window or that window's owner (FileDialogCommandHandler
+                // .IsForegroundDialogOrOwnedWindow), and at this instant the foreground is this card.
+                window.ResetInlineSearchAndFocusDialog();
+
+                Logger.Log($"[InlineSearchNavigator] NavigateDialog 0x{tracker.ActiveHwnd.ToInt64():x} -> '{dialogTarget}'"
+                    + $" (folderOnly={tracker.ActiveAdapter?.TargetIsFolderOnly == true}).", LogLevel.Debug);
+
                 App.HookClient?.SendMessage(new IpcMessage
                 {
                     Id = IpcMessageId.NavigateDialog,
                     Hwnd = tracker.ActiveHwnd.ToInt64(),
                     StringVal1 = (isDir == true || tracker.ActiveAdapter?.TargetIsFolderOnly == true)
                         && !Path.EndsInDirectorySeparator(dialogTarget) ? dialogTarget + "\\" : dialogTarget
-
                 });
 
-                window.UpdateSearchDisplay(string.Empty);
-                window.HideWindow();
+                // The card stays on screen. Hiding it used to be how the keyboard got back to the dialog, and
+                // it left the card gone for good: this dialog never loses the foreground, and an activation
+                // event is the only thing that re-summons this window (see
+                // InlineSearchManager.WireUpExplorerEvents), so the user had to click elsewhere and back.
+                // The focus hand-off above raises a focus event whose root owner IS the tracked dialog, which
+                // is the event ExplorerFocusChangeFilter already ignores, so nothing closes the card behind
+                // the user.
                 return;
             }
         }
@@ -267,7 +291,7 @@ public static class InlineSearchNavigator
             // ShellThread, where it can spend its whole poll, and the user has already committed to the
             // action -- the same reasoning TryLocateInActiveHost gives for hiding up front. The search text
             // is read above, because the card is gone by the time the worker has an answer.
-            window.HideWindow();
+            window.HideWindowAfterExecution();
             ShellThread.Run("InlineFolderLocate", () =>
             {
                 if (!FileExecutor.TryLocateInExistingExplorer(path, hostHwnd)) OpenPlainly(path, asAdmin, searchText);
@@ -277,12 +301,12 @@ public static class InlineSearchNavigator
 
         if (path != "__SHOW_MORE__")
         {
-            window.HideWindow();
+            window.HideWindowAfterExecution();
             OpenPlainly(path, asAdmin, searchText);
             return;
         }
 
-        FileExecutor.OpenFileOrFolder(path, searchText, () => window.HideWindow());
+        FileExecutor.OpenFileOrFolder(path, searchText, () => window.HideWindowAfterExecution());
     }
 
     // The plain "hand it to the shell" half, which the in-place locate above falls back to when the host

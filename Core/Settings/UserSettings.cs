@@ -40,6 +40,7 @@ public class UserSettings
     /// The legacy fields are kept and rewritten on save so an older build still excludes what it can.
     /// </summary>
     public List<IndexRuleSetting>? IndexRules { get; set; }
+    public int IndexRuleDefaultsVersion { get; set; }
     public List<string> BlacklistedProcesses { get; set; } = new();
     public RecentFoldersSettings RecentFolders { get; set; } = new();
     public bool EnableHistory { get; set; } = true;
@@ -51,8 +52,29 @@ public class UserSettings
     public bool EnableRankingDetailsExport { get; set; } = true;
     public bool EnableKeywordHistory { get; set; } = true;
     public bool StartWithWindows { get; set; } = true;
+
+    /// <summary>
+    /// Whether the App asks the service for an elevated hook at all. Off by default, because the elevation is
+    /// handed over without ever showing a prompt -- the service swaps in the session's UAC-linked admin token
+    /// -- and an ordinary-integrity hook does everything except touch programs that themselves run as
+    /// administrator, whose keystrokes it cannot see and whose Open/Save dialogs it cannot write a path into.
+    /// Read once per hook launch, so changing it takes effect when the hook is relaunched, not on restart.
+    /// </summary>
+    public bool RequestElevatedHook { get; set; } = false;
     public bool AutoCheckUpdates { get; set; } = true;
     public bool AutoSilentUpdate { get; set; } = false;
+    /// <summary>
+    /// Prefixes a GitHub release download is tried through, in order, before its own address. Empty means
+    /// straight to GitHub. A release resolved from GitLab never uses these. Persistence normalizes the
+    /// list to at most <see cref="UpdateMirrorSettings.MaxMirrors"/> prefixes, each ending in one '/'.
+    /// </summary>
+    public List<string> GitHubUpdateMirrors { get; set; } = new();
+    /// <summary>
+    /// The personal access token GitLab's API is asked with. Empty means "not set", and then the GitLab
+    /// release line is not polled at all -- see UpdateChecker -- so the only updates on offer are the
+    /// GitHub line's. Persistence trims it; it is never logged.
+    /// </summary>
+    public string GitLabUpdateToken { get; set; } = string.Empty;
     // Bookkeeping rather than a preference: the release tag whose last startup install attempt failed, and
     // when. Without it a startup that cannot update (service not running, download failed) re-downloads a
     // full release zip on every single launch. Only UpdateCheckService reads or writes these; the About
@@ -115,6 +137,9 @@ public class UserSettings
     // including the host's Light/Dark resources when the theme plugins are disabled.
     public string LightThemeId { get; set; } = string.Empty;
     public string DarkThemeId { get; set; } = string.Empty;
+    // Ordered UI font fallback list: each family covers glyphs the previous one lacks, and the app's
+    // built-in Segoe UI/Global User Interface pair remains the final fallback. Empty means default.
+    public List<string> UiFontFamilies { get; set; } = new();
     public HotkeyPageSettings Hotkeys { get; set; } = new();
     public SearchWindowSettings SearchWindow { get; set; } = new();
     public bool EnableQuickSearchClipboardAutoFill { get; set; } = false;
@@ -174,18 +199,10 @@ public class UserSettings
     public List<string> ColumnOrder { get; set; } = new();
 
     /// <summary>
-    /// User-chosen priority order for the quick window's search-result "types" -- each
-    /// ISearchableItemProvider (Applications, Settings, File Filters, any third-party plugin) plus one
-    /// synthetic entry for raw file-index results (SearchResultTypePriority.FilesTypeId), most-preferred
-    /// first. Applied inside each index-priority band (high/low/normal, see IndexRules), before any
-    /// match-quality key (RankedCandidate.TypeRank in RankedCandidateOrdering), so e.g. Applications
-    /// outrank Files of the same priority whatever matched the query text better; a file in a
-    /// high-priority folder still comes first. Inside one type the engine's own ladder (contiguity,
-    /// whole-word/word-start shape, leftmost, coverage, tier, then favorites/history) decides. An id not
-    /// listed here yet
-    /// falls back to int.MaxValue, same convention as QuickNavigationProviderOrder above. Quick window
-    /// only, same scope as the feature it replaces -- the inline window's own ranking
-    /// (ExplorerSearchHelper) never consults this list.
+    /// Quick-window type order. The four built-in types break ties after section, match grade,
+    /// priority, history, and match placement, but before coverage and reading tier. Other types
+    /// share a rank after the built-ins. An older order without Folders inserts it after Files.
+    /// The inline and full windows do not use this setting.
     /// </summary>
     public List<string> ResultTypeOrder { get; set; } = new();
 

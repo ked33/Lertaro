@@ -28,10 +28,13 @@ public sealed class GlobalHotkeyDetector
 
     public void OnKeyDown(int vkCode) => _modifierKeyState.OnKeyDown(vkCode);
 
-    // Secure-desktop transitions can hide a modifier key-up from the low-level hook; refresh the
-    // hook-owned snapshot before processing the next key event.
-    internal void SynchronizeModifierState() => _modifierKeyState.Synchronize(vkCode =>
-        (KeyboardNativeMethods.GetAsyncKeyState(vkCode) & 0x8000) != 0);
+    // Call before applying the incoming event: async key state still describes the previous event.
+    internal void SynchronizeModifierState(int vkCode, Func<int, bool> isDown)
+    {
+        _modifierKeyState.Synchronize(isDown, IsTapModifierKey(vkCode));
+        _toggleWindowTapDetector.Synchronize(isDown);
+        _quickSwitchTapDetector.Synchronize(isDown);
+    }
 
     internal bool HasControlAltOrWindowsDown => _modifierKeyState.HasControlAltOrWindowsDown;
 
@@ -56,29 +59,26 @@ public sealed class GlobalHotkeyDetector
         _quickSwitchTapDetector.ResetOnOtherInput();
     }
 
+    internal void ResetDoubleTaps()
+    {
+        _toggleWindowTapDetector.Reset();
+        _quickSwitchTapDetector.Reset();
+    }
+
     // Feed every event before any early-return/consumption in the keyboard hook. Mouse cancellation
     // runs on the same hook thread. Suppressed and injected events cancel but never complete a tap.
     internal (bool ToggleWindow, bool QuickSwitch) ProcessModifierTaps(int vkCode, uint time,
-        bool isDown, bool isInjected, bool allowed, bool allowQuickSwitch, IntPtr foreground, Func<int, bool> isKeyDown)
+        bool isDown, bool isInjected, bool allowed, bool allowQuickSwitch, IntPtr foreground)
     {
+        if (ModifierKeyState.IsIgnoredForDoubleTap(vkCode)) return default;
         var toggleModifier = IsTapModifier(_settings.Hotkeys.ToggleWindowHotkey, vkCode);
         var switchModifier = IsTapModifier(_settings.Hotkeys.QuickSwitchHotkey, vkCode);
         var clean = allowed && !isInjected && (toggleModifier || switchModifier)
-            && !HasOtherInputDown(vkCode, isKeyDown);
+            && !_modifierKeyState.HasOtherKeyDown(vkCode);
         var toggle = _toggleWindowTapDetector.ProcessKey(vkCode, time, isDown, toggleModifier, clean, isInjected, foreground);
         var quickSwitch = _quickSwitchTapDetector.ProcessKey(vkCode, time, isDown, switchModifier,
             clean && allowQuickSwitch, isInjected, foreground);
         return (toggle, quickSwitch);
-    }
-
-    internal static bool HasOtherInputDown(int modifierVk, Func<int, bool> isKeyDown)
-    {
-        // The current edge has not updated GetAsyncKeyState yet. Ignore its generic alias,
-        // but include the opposite side, other keys and mouse buttons. Sample only at tap edges.
-        var generic = modifierVk switch { 0xA0 or 0xA1 => 0x10, 0xA2 or 0xA3 => 0x11, 0xA4 or 0xA5 => 0x12, _ => modifierVk };
-        for (var vk = 1; vk < 0xFF; vk++)
-            if (vk != modifierVk && vk != generic && isKeyDown(vk)) return true;
-        return false;
     }
 
     public bool CheckToggleWindowHotkey(int vkCode, uint time, out bool consumeKey, Action? onDoubleCtrl)
@@ -93,6 +93,7 @@ public sealed class GlobalHotkeyDetector
             {
                 if (CheckModifiersMatch(modifier))
                 {
+                    CancelModifierTaps();
                     triggered = true;
                     consumeKey = true;
                 }
@@ -144,6 +145,7 @@ public sealed class GlobalHotkeyDetector
         if (targetVk == 0 || vkCode != targetVk) return false;
         if (!CheckModifiersMatch(modifier)) return false;
 
+        CancelModifierTaps();
         consumeKey = true;
         return true;
     }
@@ -156,6 +158,7 @@ public sealed class GlobalHotkeyDetector
         var targetVk = KeyboardUtils.GetKeyVirtualCode(key);
         if (targetVk == 0 || vkCode != targetVk || !CheckModifiersMatch(modifier)) return false;
 
+        CancelModifierTaps();
         consumeKey = true;
         return true;
     }
@@ -172,6 +175,7 @@ public sealed class GlobalHotkeyDetector
             {
                 if (CheckModifiersMatch(modifier))
                 {
+                    CancelModifierTaps();
                     triggered = true;
                 }
             }

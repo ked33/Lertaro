@@ -13,6 +13,15 @@ public sealed class SearchFilterShortcutTests
     private static readonly SearchFilterShortcut Pdf = new("pdf", "Ctrl+D2", "@pdf", "*.pdf");
 
     [TestMethod]
+    [DataRow("Ctrl+F9")]
+    [DataRow("Ctrl+Shift+F9")]
+    public void CategoryCycleReservesBothDirections(string shortcut)
+    {
+        var settings = new HotkeyPageSettings { CycleCategoryHotkey = "Ctrl+F9" };
+        Assert.IsNotNull(SearchFilterShortcutValidation.FindReservedOwner(shortcut, settings));
+    }
+
+    [TestMethod]
     public void Toggle_RepeatIsConsumedWithoutSwitching_NextPressClears()
     {
         var refreshes = 0;

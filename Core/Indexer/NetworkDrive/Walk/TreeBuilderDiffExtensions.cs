@@ -1,10 +1,7 @@
 namespace Lertaro.Core.Indexer.NetworkDrive.Walk;
 
-// Diff-aware half of TreeBuilder, as extension methods instead of a partial class, to keep
-// TreeBuilder.cs under the project's line limit: re-committing a directory's cached records wholesale
-// once TreeDiffBaseline confirms nothing changed, rather than rebuilding every record from the listing,
-// and tracking which directories in THIS store have been fully enumerated (FileRecordFlags.Listed) so a
-// future resume can trust them the same way.
+// Reuses cached directory records when TreeDiffBaseline confirms no changes. Marks fully enumerated
+// directories with FileRecordFlags.Listed so later resumes can trust their contents.
 internal static class TreeBuilderDiffExtensions
 {
     // Must be called with builder._recordsGate already held (both call sites -- the constructor seeding
@@ -41,23 +38,12 @@ internal static class TreeBuilderDiffExtensions
     // reconstruction, not the network enumeration -- and it still recurses into every cached child
     // directory individually, since a directory's own LastWriteTime only reflects its direct children,
     // never anything deeper. So this covers one level per call, never a whole subtree at once.
-    public static bool TryReuseUnchangedDirectory(this TreeBuilder builder, WorkItem current) =>
-        builder.TryReuseUnchangedDirectory(current, out _);
-
-    public static bool TryReuseUnchangedDirectory(this TreeBuilder builder, WorkItem current, out IReadOnlyList<NativeFileEntry>? liveEntries)
+    public static bool TryReuseUnchangedDirectory(this TreeBuilder builder, WorkItem current, IReadOnlyList<NativeFileEntry> liveEntries)
     {
-        liveEntries = null;
         if (!builder._diffBaseline!.TryGetListedChildren(current.LocalId, out var previousChildren))
             return false;
 
-        try { liveEntries = NativeFileEnumerator.Enumerate(current.Path).ToList(); }
-        catch
-        {
-            liveEntries = null;
-            return false;
-        }
-
-        var ignoreRules = builder._filter.LoadIgnoreRules(current.Path, current.LogicalPath, current.IgnoreRules);
+        var ignoreRules = builder._filter.LoadIgnoreRules(current.Path, current.LogicalPath, current.IgnoreRules, liveEntries);
         var previousByName = new Dictionary<string, FileRecord>(StringComparer.OrdinalIgnoreCase);
         foreach (var child in previousChildren)
         {
@@ -136,12 +122,7 @@ internal static class TreeBuilderDiffExtensions
                     (attributes & FileAttributes.ReparsePoint) != 0);
             }
 
-            if (Interlocked.Increment(ref builder._countSinceProgress) >= TreeBuilder.ProgressBatchSize)
-            {
-                Interlocked.Exchange(ref builder._countSinceProgress, 0);
-                builder._onProgress(Volatile.Read(ref builder._indexedFiles), Volatile.Read(ref builder._indexedDirs));
-            }
-
+            builder.MaybeReportProgress();
             builder.MaybeCheckpoint(indexedItems);
         }
 
@@ -198,14 +179,63 @@ internal static class TreeBuilderDiffExtensions
                     (record.Attributes & FileAttributes.ReparsePoint) != 0);
             }
 
-            if (Interlocked.Increment(ref builder._countSinceProgress) >= TreeBuilder.ProgressBatchSize)
-            {
-                Interlocked.Exchange(ref builder._countSinceProgress, 0);
-                builder._onProgress(Volatile.Read(ref builder._indexedFiles), Volatile.Read(ref builder._indexedDirs));
-            }
-
+            builder.MaybeReportProgress();
             builder.MaybeCheckpoint(indexedItems);
         }
+    }
+
+    // #258: a directory that failed to list because the server, connection or device could not answer
+    // right now used to vanish with its whole subtree, and the walk's result then replaced the good index --
+    // files "disappeared" until some later pass happened to succeed, and ContentSearch pruned their content
+    // rows meanwhile. Re-commit what the previous walk had beneath it instead, without touching the share
+    // again. Only such a failure (IsTemporarilyUnavailable) carries anything; one that describes the folder
+    // itself drops it. The enumerate error is already counted: a network refresh marks the drive uncaptured
+    // so the next startup scans it again, and every later pass lists this directory anew.
+    // `alreadyCommitted` holds the names a listing that failed midway did capture; those were committed
+    // (and, for directories, queued) from the live listing already.
+    public static void CarryForwardPreviousSubtree(this TreeBuilder builder, WorkItem current, NetworkIgnoreRuleSet ignoreRules,
+        Exception failure, IReadOnlySet<string>? alreadyCommitted)
+    {
+        if (builder._diffBaseline == null || !TreeBuilderEnumerationExtensions.IsTemporarilyUnavailable(failure))
+            return;
+
+        var batch = new List<FileRecord>(TreeBuilder.RecordBatchSize);
+        var pending = new Stack<(UInt128 Id, string LogicalPath, int Depth)>();
+        pending.Push((current.LocalId, current.LogicalPath, current.Depth));
+        while (pending.TryPop(out var directory))
+        {
+            foreach (var child in builder._diffBaseline.GetChildren(directory.Id))
+            {
+                builder._token.ThrowIfCancellationRequested();
+                if (directory.Id == current.LocalId && alreadyCommitted?.Contains(child.Name) == true)
+                    continue;
+
+                var isDirectory = child.IsDirectory;
+                var attributes = FileRecordFlagsHelper.ToAttributes(child.Flags);
+                var logicalFullPath = PathHelpers.NormalizePath(Path.Combine(directory.LogicalPath, child.Name), isDirectory);
+                if (!builder._filter.ShouldIndex(logicalFullPath, child.Name, isDirectory, attributes, ignoreRules))
+                {
+                    Interlocked.Increment(ref builder._skippedItems);
+                    continue;
+                }
+
+                batch.Add(child);
+                if (batch.Count >= TreeBuilder.RecordBatchSize)
+                    builder.FlushRecords(batch);
+
+                var indexedItems = Interlocked.Increment(ref builder._indexedItems);
+                if (isDirectory) Interlocked.Increment(ref builder._indexedDirs); else Interlocked.Increment(ref builder._indexedFiles);
+
+                // Same depth ceiling EnqueueDirectory applies; the baseline is a tree by id, so no cycles.
+                if (isDirectory && directory.Depth < 128 && builder._filter.ShouldDescend(logicalFullPath, attributes, directory.Depth + 1, ignoreRules))
+                    pending.Push((child.Id, logicalFullPath, directory.Depth + 1));
+
+                builder.MaybeReportProgress();
+                builder.MaybeCheckpoint(indexedItems);
+            }
+        }
+
+        builder.FlushRecords(batch);
     }
 
     private static bool MatchesMetadata(NativeFileEntry live, FileRecord previous)

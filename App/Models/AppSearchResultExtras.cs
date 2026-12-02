@@ -34,6 +34,8 @@ internal sealed class AppSearchResultExtras
     public string InstantResultActionArgument = string.Empty;
     public Action? InstantResultOnExecute;
     public Func<bool>? InstantResultOnExecuteFunc;
+    public Func<ValueTask<bool>>? InstantResultOnExecuteAsync;
+    public bool SuppressPreview;
     public string? TabCompletion;
     public object? SourceProvider;
 
@@ -45,10 +47,11 @@ internal sealed class AppSearchResultExtras
 
     // Filled in once the grid realizes the row and it starts loading its own visuals.
     public System.Windows.Media.ImageSource? Icon;
+    public bool IconNeedsRefresh;
     public bool IconLoadingStarted;
     public string ShortcutHint = string.Empty;
     public Visibility ShortcutVisibility = Visibility.Collapsed;
     public DateTime? DateModified;
-    public bool DateModifiedLoadingStarted;
-    public Dictionary<string, string>? ExtendedValues;
+    public Task<DateTime>? DateModifiedTask;
+    public System.Collections.Concurrent.ConcurrentDictionary<string, string>? ExtendedValues;
 }

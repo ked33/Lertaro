@@ -108,7 +108,7 @@ public partial class App : Application
             return;
         }
         Helpers.Visuals.AnimationPolicy.Initialize(settings);
-        AppTypography.Initialize(Resources, TranslationManager.Instance.CurrentCulture);
+        AppTypography.Initialize(Resources, TranslationManager.Instance.CurrentCulture, settings.UiFontFamilies);
         // The other process-wide rendering decision, and made here because it has to be made before any window
         // exists: this is what the settings page's "enable hardware acceleration (requires restart)" switch has
         // always said it does. Until now it only took the hardware off the quick window's own composition
@@ -123,6 +123,13 @@ public partial class App : Application
         SearchContext.DefaultFuzzyMatchEnabled = settings.EnableFuzzyMatch;
         SearchContext.DefaultAndFirstPrecedence = !settings.OrFirstPrecedence;
         StartupManager.SetEnabled(settings.StartWithWindows);
+        // Asked against the registry rather than the setting, and after the write: SetEnabled swallows a
+        // failed write into a Warn line, so the value actually being there is the only answer to whether
+        // Windows will run this at logon at all. That skip -- a Run entry whose program needs elevation is
+        // neither started, prompted for, nor reported -- is the one autostart failure this app could not
+        // otherwise see.
+        if (StartupManager.IsEnabled())
+            StartupElevationNotice.WarnIfMarkedElevated();
         Logger.Log("=========================================");
         Logger.Log($"Application starting with arguments: {string.Join(" ", e.Args)}");
         Logger.Log($"[App] Running as Administrator: {ElevationManager.IsRunningAsAdmin()}");
@@ -218,10 +225,7 @@ public partial class App : Application
                 {
                     foreach (Window window in Windows)
                     {
-                        // A view that has never run a query carries a null one (SearchExecutionViewModel
-                        // seeds _searchQuery with null!), so this walk is what holds up SearchRefreshService's
-                        // Func<string,bool>: a plugin's predicate is entitled to dereference its argument, and
-                        // most of them do. A blank box has nothing to re-run either way.
+                        // Providers request refreshes for their own nonempty trigger queries.
                         if (window.DataContext is QuickSearchViewModel quickVm)
                         {
                             var currentQuery = quickVm.SearchQuery;
@@ -244,24 +248,12 @@ public partial class App : Application
             };
             PluginSdk.Services.IconService.GetThumbnailFunc = (path, size) => ShellImageListInterop.TryGetPreviewThumbnail(path, size);
             PluginSdk.Services.FileMetadataService.BatchLookupFunc = FileMetadataBridge.GetMetadataBatchAsync;
-            // Cached across calls: this feed's own doc comment calls it "the host's static list of
-            // searchable settings entries", but the naive version (call BuildAllEntries fresh every
-            // time) silently broke that -- CoreExtensions' SearchSettingsInstantProvider calls
-            // GetEntries() on every debounced keystroke of a "set ..." query in the main search window,
-            // which was re-running BuildAllEntries(vm: null)'s PluginLoaderHelper.BuildPluginList
-            // reflection scan (AppDomain.GetAssemblies + two GetTypes() passes per plugin DLL) per
-            // keystroke -- independent of whether Settings was even open, and worse than the
-            // once-per-window-open cost issue #186 was about. Safe to cache: with vm: null, none of the
-            // built entries' Activate/Reveal delegates (which close over live PluginInfoViewModel/etc.
-            // instances) are ever invoked -- JumpToEntry always rebuilds fresh against the real live vm
-            // before activating anything, using the index purely as a positional lookup -- so only the
-            // translated Label/Breadcrumb/Index actually returned here need to stay current. Invalidated
-            // on language change (labels/breadcrumbs are translated at build time) and on
-            // PluginManager.ComponentsRefreshed: unlike the Plugins-section entries (which include every
-            // component regardless of IsEnabled, only ever toggling a flag PluginLoaderHelper doesn't
-            // even expose here), PluginManager.QuickPanelTabProviders -- which the QuickPanel-section
-            // entries are built from -- IS enabled-filtered, so disabling a quick-panel-tab-providing
-            // component genuinely changes this feed's membership, not just some unexposed flag on it.
+            // Cache searchable settings entries to avoid a plugin reflection scan on every "set ..." keystroke.
+            // The cache supplies labels, breadcrumbs, and positional indices. JumpToEntry rebuilds against the
+            // live view model before invoking Activate/Reveal, so cached delegates are never used.
+            //
+            // Invalidate on language changes and ComponentsRefreshed: translations change, and enabled-filtered
+            // QuickPanelTabProviders can change the list's membership.
             List<PluginSdk.Services.SettingsSearchEntryInfo>? cachedSettingsSearchEntries = null;
             TranslationManager.Instance.PropertyChanged += (_, _) => cachedSettingsSearchEntries = null;
             PluginManager.Instance.ComponentsRefreshed += () => cachedSettingsSearchEntries = null;
@@ -340,7 +332,7 @@ public partial class App : Application
         _dispatcherExceptionHandler.StartupCompleted = true;
     }
 
-    public static void HideInlineSearch() => InlineSearchManager.Instance.CloseInlineSearch();
+    public static void HideInlineSearch(string reason) => InlineSearchManager.Instance.CloseInlineSearch(reason);
 
     public static void ShowSettingsWindow(string? targetSection = null) => AppWindowManager.ShowSettingsWindow(targetSection);
     public static void ShowSearchWindow() => AppWindowManager.ShowSearchWindow();

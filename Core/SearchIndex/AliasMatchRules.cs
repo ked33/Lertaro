@@ -10,27 +10,14 @@ using Lertaro.Core.SearchIndex.Fzf;
 internal static class AliasMatchRules
 {
     /// <summary>
-    /// Whether a match that begins at <paramref name="matchStart"/> inside <paramref name="alias"/> sits
-    /// on a syllable boundary.
+    /// Checks whether matchStart is a syllable boundary in a structured alias. An alias with no declared
+    /// separator or no separator in its text is flat and permits every start. Structured aliases allow
+    /// starts after a separator, a reading delimiter, or a non-ASCII-letter character. Only the start is
+    /// constrained, so a partial final syllable can match.
+    ///
+    /// ponytail: this method checks the supplied occurrence only. A caller needing later aligned
+    /// occurrences must enumerate them; initials aliases cover ordinary abbreviations.
     /// </summary>
-    /// <remarks>
-    /// Enforced only for PRECISE aliases (a provider that declares a separator, matched by a term that is
-    /// not fuzzy). This is what closes the cross-syllable hole described on
-    /// <c>IAliasProvider.SyllableSeparator</c>: with the query "ex" split into "e" + "x", "e" matched the
-    /// tail of "xue" and "x" the head of "xi", so 学习 and 人行道 came back for letters that never belong
-    /// to the same sound.
-    ///
-    /// An alias containing no separator at all is treated as flat, where every position is a boundary:
-    /// that is the shape of the per-character initials alias (one letter per source character, so "x"
-    /// legitimately matches the second character of "ex"), and also the shape a full reading takes when
-    /// none of its adjacencies is a syllable boundary. Only the START is constrained, so a match may still
-    /// stop part-way through its last syllable -- which is what keeps "zhengsh" reaching 证书 mid-typing.
-    ///
-    /// ponytail: the caller checks the start of the first occurrence it found. Rejecting a misaligned first
-    /// occurrence while a later aligned one exists needs the same fragment to appear both mid-syllable and
-    /// at a syllable start in one alias; the flat initials alias still covers any query the user actually
-    /// abbreviated to.
-    /// </remarks>
     public static bool IsBoundaryAligned(char separator, ReadOnlySpan<char> alias, int matchStart)
     {
         // No declared structure: nothing to align to, so the provider opts out entirely.
@@ -84,6 +71,25 @@ internal static class AliasMatchRules
         var previous = aliasUtf8[matchStart - 1];
         return previous == separatorByte || previous == (byte)'|' || !IsAsciiLetter((char)previous);
     }
+
+    /// <summary>
+    /// Whether an alias is a TRANSLITERATION -- the candidate written in another alphabet -- rather than
+    /// the same text rewritten (pinyin's Simplified spelling of a Traditional name). Only a transliteration
+    /// is a spelling a term may consume syllable by syllable; a same-script alias is the candidate's own
+    /// text, so it is matched with the precision the user typed. Without this, a word the readings cannot
+    /// decide still scattered across the name's own ASCII letters in exact mode ("zbl" reaching
+    /// 著作zsbsls.txt through its 着作 spelling).
+    /// </summary>
+    /// <remarks>
+    /// ponytail: keyed on "the alias is pure ASCII", because every transliteration this host reads is
+    /// ASCII -- a pinyin alias is letters plus its own separator, and the byte fast path already treats a
+    /// non-ASCII alias as text. A provider that transliterates INTO a non-ASCII alphabet would have to
+    /// declare that instead of being read by this rule.
+    /// </remarks>
+    public static bool IsTransliteration(ReadOnlySpan<char> alias) => System.Text.Ascii.IsValid(alias);
+
+    /// <summary>Byte twin of <see cref="IsTransliteration(ReadOnlySpan{char})"/>.</summary>
+    public static bool IsTransliteration(ReadOnlySpan<byte> aliasUtf8) => System.Text.Ascii.IsValid(aliasUtf8);
 
     /// <summary>
     /// How wide an occurrence of a <paramref name="termLength"/>-character term may be and still count as

@@ -8,60 +8,66 @@ using Lertaro.PluginSdk.Abstractions.Plugins.WindowAdapters;
 
 namespace Lertaro.App.Services.ShellMenu.QuickNav;
 
-// Split out from App.xaml.cs to keep that file under the repo's per-file line limit. These handlers
-// move the Quick Navigation gate evaluation off the hook-event thread onto ShellThread (STA), then
-// marshal only the resulting "show menu" call back to the WPF Dispatcher.
+// Evaluates Quick Navigation eligibility on ShellThread (STA), then dispatches menu display to the WPF UI
+// thread.
 internal static class QuickNavigationHookHandlers
 {
-    // A newer middle click supersedes one still waiting on Explorer's activation, so the older one
-    // cannot open the menu at coordinates the user has already left.
-    private static int _middleClickGeneration;
+    private static int _triggerGeneration;
 
     public static void AttachTo(HookIpcClient hookClient, Dispatcher dispatcher)
     {
-        hookClient.OnMouseDoubleClick += (x, y) => HandleDoubleClick(dispatcher, x, y);
+        hookClient.OnMouseDoubleClick += (x, y, view) => HandleDoubleClick(dispatcher, x, y, view);
         hookClient.OnMouseMiddleClick += (x, y) => HandleMiddleClick(dispatcher, x, y);
     }
 
-    private static void HandleDoubleClick(Dispatcher dispatcher, int x, int y)
+    private static void HandleDoubleClick(Dispatcher dispatcher, int x, int y, IntPtr view)
     {
-        if (!UserSettings.Load().Hotkeys.QuickNavTriggerOnDoubleClick) return;
-        if (InlineSearchWindowNativeMethods.IsPointInsideWindow(x, y)) return;
-        var trk = InlineSearchManager.Instance.ExplorerTracker;
-        var proc = AppNativeHelper.GetProcessNameOfWindow(trk.ActiveHwnd);
-        var cls = AppNativeHelper.GetClassNameOfWindow(trk.ActiveHwnd);
-        var hwnd = trk.ActiveHwnd;
-        var isDesktop = trk.IsDesktop;
-        ShellThread.Run("QuickNavigationGate", () =>
-        {
-            if (QuickNavigationTriggerGate.CanShow(hwnd, proc, cls, isDesktop, x, y, MouseTriggerType.DoubleClick))
-                dispatcher.BeginInvoke(() => QuickNavigationMenu.Show(x, y));
-        });
+        if (view == IntPtr.Zero || !UserSettings.Load().Hotkeys.QuickNavTriggerOnDoubleClick) return;
+        QueueTrigger(dispatcher, x, y, MouseTriggerType.DoubleClick, view);
     }
 
     private static void HandleMiddleClick(Dispatcher dispatcher, int x, int y)
     {
         if (!UserSettings.Load().Hotkeys.QuickNavTriggerOnMiddleClick) return;
+        QueueTrigger(dispatcher, x, y, MouseTriggerType.MiddleClick);
+    }
+
+    private static void QueueTrigger(Dispatcher dispatcher, int x, int y, MouseTriggerType triggerType, IntPtr view = default)
+    {
+        var generation = Interlocked.Increment(ref _triggerGeneration);
         if (InlineSearchWindowNativeMethods.IsPointInsideWindow(x, y)) return;
-        var generation = Interlocked.Increment(ref _middleClickGeneration);
-        // The wait lives here, on a shell worker, never in the hook callback: a low-level hook that
-        // pauses delays the middle click for every program on the desktop.
+        var before = ReadHost();
         ShellThread.Run("QuickNavigationGate", () =>
         {
-            if (generation != Volatile.Read(ref _middleClickGeneration)) return;
-            var host = ResolveMiddleClickHost(x, y);
-            if (host == null || generation != Volatile.Read(ref _middleClickGeneration)) return;
-            if (QuickNavigationTriggerGate.CanShow(host.Value.Hwnd, host.Value.Process, host.Value.ClassName, host.Value.IsDesktop, x, y, MouseTriggerType.MiddleClick)
-                || FileDialogQuickNavGate.CanShow(host.Value.Hwnd, host.Value.Process, host.Value.ClassName, x, y))
+            if (generation != Volatile.Read(ref _triggerGeneration)) return;
+            var resolved = triggerType == MouseTriggerType.MiddleClick ? ResolveMiddleClickHost(before, x, y) : before;
+            if (resolved is not { } host) return;
+            var tracker = InlineSearchManager.Instance.ExplorerTracker;
+            bool IsCurrent()
             {
-                var hoveredFolder = !host.Value.IsDesktop && host.Value.Process.Equals("explorer", StringComparison.OrdinalIgnoreCase)
-                    ? ExplorerHoveredFolder.CaptureAsync(host.Value.Hwnd, x, y) : null;
-                _ = ShowAfterHoverCaptureAsync(dispatcher, x, y, generation, hoveredFolder);
+                if (generation != Volatile.Read(ref _triggerGeneration)
+                    || !IsSameContext(host.Hwnd, host.Path, tracker.ActiveHwnd, tracker.ActivePath)) return false;
+                if (view != IntPtr.Zero && view != InlineSearchWindowNativeMethods.WindowFromPoint(new() { x = x, y = y })) return false;
+                var foreground = InlineSearchWindowNativeMethods.GetForegroundWindow();
+                return foreground == host.Hwnd || host.IsDesktop && ExplorerNativeHooks.IsDesktopWindow(foreground, out _);
             }
+
+            if (!IsCurrent()) return;
+            if (!QuickNavigationTriggerGate.CanShow(host.Hwnd, host.Process, host.ClassName, host.IsDesktop, x, y, triggerType)
+                && !(triggerType == MouseTriggerType.MiddleClick && FileDialogQuickNavGate.CanShow(host.Hwnd, host.Process, host.ClassName, x, y))) return;
+
+            var capture = triggerType == MouseTriggerType.MiddleClick && !host.IsDesktop
+                && host.Process.Equals("explorer", StringComparison.OrdinalIgnoreCase)
+                ? ExplorerHoveredFolder.CaptureAsync(host.Hwnd, x, y) : null;
+            _ = ShowAfterHoverCaptureAsync(dispatcher, x, y, IsCurrent, capture);
         });
     }
 
-    private static async Task ShowAfterHoverCaptureAsync(Dispatcher dispatcher, int x, int y, int generation, Task<string?>? capture)
+    internal static bool IsSameContext(IntPtr expectedHwnd, string? expectedPath, IntPtr actualHwnd, string? actualPath)
+        => expectedHwnd != IntPtr.Zero && expectedHwnd == actualHwnd
+            && string.Equals(expectedPath, actualPath, StringComparison.OrdinalIgnoreCase);
+
+    private static async Task ShowAfterHoverCaptureAsync(Dispatcher dispatcher, int x, int y, Func<bool> isCurrent, Task<string?>? capture)
     {
         string? hoveredFolder = null;
         try
@@ -74,16 +80,11 @@ internal static class QuickNavigationHookHandlers
         {
             Logger.Log($"[QuickNavigation] Hover capture failed: {ex.Message}", LogLevel.Debug);
         }
-        dispatcher.BeginInvoke(() =>
-        {
-            if (generation != Volatile.Read(ref _middleClickGeneration)) return;
-            QuickNavigationMenu.Show(x, y, hoveredFolder);
-        });
+        dispatcher.BeginInvoke(() => QuickNavigationMenu.Show(x, y, hoveredFolder, isCurrent));
     }
 
-    private static QuickNavMiddleClickActivation.Host? ResolveMiddleClickHost(int x, int y)
+    private static QuickNavMiddleClickActivation.Host? ResolveMiddleClickHost(QuickNavMiddleClickActivation.Host before, int x, int y)
     {
-        var before = ReadHost();
         var under = InlineSearchWindowNativeMethods.WindowFromPoint(new InlineSearchWindowNativeMethods.POINT { x = x, y = y });
         var root = under == IntPtr.Zero ? IntPtr.Zero : ExplorerNativeHooks.GetAncestor(under, ExplorerNativeHooks.GA_ROOTOWNER);
         if (root == IntPtr.Zero) root = under;

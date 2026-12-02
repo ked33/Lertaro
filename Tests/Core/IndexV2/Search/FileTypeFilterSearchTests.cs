@@ -33,6 +33,33 @@ public sealed class FileTypeFilterSearchTests
     }
 
     [TestMethod]
+    [DoNotParallelize] // Other tests can advance the process-wide alias revision between searches.
+    public void CachedPages_SeparateAbsentEmptyAndDifferentRulesWithinEachCategory()
+    {
+        using var fixture = LiveIndexFixture.Build("Z", [LiveIndexFixture.Root(),
+            new FileRecord(2, 1, "report.txt", FileRecordFlags.None),
+            new FileRecord(3, 1, "report.pdf", FileRecordFlags.None),
+            new FileRecord(4, 1, "report.png", FileRecordFlags.None)]);
+
+        string[] Search(string? rule, SearchCategoryFilter category)
+        {
+            SearchContext.FileTypeFilter = rule == null ? null : new FileTypeFilter(rule);
+            var names = new List<string>();
+            IndexV2Searcher.SearchStreaming(fixture.Index, "report", 10, row => names.Add(row.Name),
+                CancellationToken.None, category: category);
+            return names.ToArray();
+        }
+
+        CollectionAssert.AreEquivalent(new[] { "report.txt", "report.pdf" }, Search(null, SearchCategoryFilter.Document));
+        Assert.IsEmpty(Search("", SearchCategoryFilter.Document));
+        CollectionAssert.AreEqual(new[] { "report.pdf" }, Search("*.pdf;*.png", SearchCategoryFilter.Document));
+        CollectionAssert.AreEqual(new[] { "report.png" }, Search("*.pdf;*.png", SearchCategoryFilter.Image));
+        CollectionAssert.AreEqual(new[] { "report.txt" }, Search("*.txt", SearchCategoryFilter.Document));
+        CollectionAssert.AreEqual(new[] { "report.pdf" }, Search("*.pdf;*.png", SearchCategoryFilter.Document));
+        Assert.AreEqual(1L, fixture.Index.SearchPages.ReplayCount);
+    }
+
+    [TestMethod]
     public void FilterUsesRenamedAndNewEntriesFromTheDelta()
     {
         using var fixture = LiveIndexFixture.Build("Z", [LiveIndexFixture.Root(),

@@ -1,10 +1,7 @@
 namespace Lertaro.Core.SearchIndex.Fzf;
 
-// Alias-fallback quality-gating (IsAcceptableAliasMatch/WeightAliasMatch and their private helpers)
-// lives in FzfPatternAliasMatchExtensions.cs (extension methods, matching TreeBuilder's Checkpoint/Diff
-// split and MenuBuilder's ContentExtensions split) instead of a partial class, to keep this file under
-// the project's line limit. Pattern parsing is delegated to FzfPatternParser for the same reason; this
-// file keeps the immutable pattern state and core text-matching algorithm.
+// Stores immutable pattern state and text matching. FzfPatternParser parses queries;
+// FzfPatternAliasMatchExtensions validates and weights alias hits.
 internal sealed class FzfPattern
 {
     internal FzfPattern(string? targetDrive, FzfTermSet[] termSets)
@@ -51,6 +48,13 @@ internal sealed class FzfPattern
     // that lacks the excluded text but has nothing to paint; callers use this to give it a synthetic rank
     // instead of mistaking the empty mask for a failed match.
     public bool HasPositiveTerms => EffectiveSets.Any(set => set.Terms.Any(term => !term.Inverse));
+
+    // Necessary condition for PinyinNameEvaluator.HasJoinedBranch (mirrors PinyinNameEvaluator's own
+    // TryBuildJoinedTerm bail-out): a joined pinyin reading is only ever possible for a plain AND query of
+    // two or more words. This is cheap to ask of the pattern alone, so the per-candidate ranking hot path
+    // (HighlightMask.Mark) checks it before asking the live evaluator for an answer that would always have
+    // been "no" anyway -- which is every bare single-word query, the overwhelmingly common case.
+    public bool CouldHaveJoinedTerm => TargetDrive == null && OrGroups == null && !HasExclusions && TermSets.Length >= 2;
 
     // Non-null only for an AND-first query that actually mixes '|' with spaces. When set, this is the
     // authoritative shape and TryMatch/TryMatchSingle evaluate it instead of TermSets.

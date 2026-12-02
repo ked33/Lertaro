@@ -1,4 +1,3 @@
-using System.IO;
 using System.Windows.Threading;
 using Lertaro.Core;
 using Lertaro.Core.Hook;
@@ -26,9 +25,12 @@ public class InlineSearchManager : IDisposable
     private readonly InlineSearchWindowSummonSupport _windowSummon;
     private string _searchText = string.Empty;
     private IntPtr _currentHostHwnd = IntPtr.Zero;
-    private FileSystemWatcher? _folderWatcher;
-    private DispatcherTimer? _folderChangeTimer;
-    private DispatcherTimer? _folderSettleTimer;
+    // The card never watches the folder itself: a live FileSystemWatcher holds a directory handle on the
+    // volume, and a removable volume carrying one cannot be ejected until this process exits -- the card
+    // parks for the whole session, so its handle would too. The index reports the same changes from the
+    // process that owns the volume handle and releases it on a PnP query-remove.
+    private const string FolderWatchKey = "__inline-search";
+    private IDisposable? _folderWatch;
     private string? _watchedFolder;
 
     public ExplorerTracker ExplorerTracker => _explorerTracker;
@@ -145,65 +147,38 @@ public class InlineSearchManager : IDisposable
 
     // The folder listing is otherwise fixed for the window's life: delete a file in Explorer and every
     // later keystroke re-filtered the same stale entries, so the row stayed on screen (see
-    // DirectChildrenListingCache). The watcher turns a folder change into an invalidation plus a re-run
-    // of whatever the box currently says.
+    // DirectChildrenListingCache). The index's change stream turns a folder change into an invalidation
+    // plus a re-run of whatever the box currently says.
+    //
+    // Deliberately not a FileSystemWatcher (see FolderWatchKey): the index is the source of truth anyway,
+    // and its notification is raised after the batch was applied, so the re-run cannot stream back a row
+    // the change already removed -- which is what the old watcher's extra settle pass existed for.
     private void WatchFolder(string folder)
     {
         if (string.Equals(_watchedFolder, folder, StringComparison.OrdinalIgnoreCase))
             return;
 
-        DisposeFolderWatcher();
+        _ = Core.Services.Plugin.DirectoryIndex.CoreDirectoryIndexManager.Instance;
+
+        _folderWatch ??= PluginSdk.Services.DirectoryIndexerService.WatchDirectories(FolderWatchKey, OnWatchedFolderChanged);
+        // One key holds one folder: dropping the previous registration is what stops the old folder's
+        // changes from still refreshing this card after Explorer moved elsewhere.
+        if (_watchedFolder != null)
+            PluginSdk.Services.DirectoryIndexerService.UnregisterDirectories(FolderWatchKey);
+
         _watchedFolder = folder;
-        try
-        {
-            _folderWatcher = new FileSystemWatcher(folder)
-            {
-                // Names are all the listing carries, so size/date churn on an existing file is not a
-                // reason to re-walk the folder.
-                NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName,
-                IncludeSubdirectories = false,
-                InternalBufferSize = 64 * 1024
-            };
-            _folderWatcher.Created += (_, _) => OnWatchedFolderChanged();
-            _folderWatcher.Deleted += (_, _) => OnWatchedFolderChanged();
-            _folderWatcher.Renamed += (_, _) => OnWatchedFolderChanged();
-            // A buffer overflow means events were lost, so the listing may be stale even though nothing
-            // raised a normal event; invalidating on error is cheap compared with a wrong row.
-            _folderWatcher.Error += (_, e) =>
-            {
-                Logger.Log($"[InlineSearchManager] Folder watcher error for '{folder}': {e.GetException().Message}", LogLevel.Debug);
-                OnWatchedFolderChanged();
-            };
-            _folderWatcher.EnableRaisingEvents = true;
-        }
-        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
-        {
-            // A spun-down removable drive or a protected folder must not take the inline search with it:
-            // without the watcher the listing behaves exactly as it did before this existed.
-            _folderWatcher = null;
-            Logger.Log($"[InlineSearchManager] Cannot watch folder '{folder}': {ex.Message}", LogLevel.Debug);
-        }
+        // One level, because the listing carries this folder's own entries. The change matcher reports
+        // descendants as well, which can only cost one extra re-run.
+        PluginSdk.Services.DirectoryIndexerService.RegisterDirectory(FolderWatchKey, folder, recursive: false, "*");
     }
 
-    // Watcher events arrive on a pool thread and one delete raises several of them: coalesce on the UI
-    // thread, then invalidate once and re-run at most once per debounce window.
-    private void OnWatchedFolderChanged() => Application.Current?.Dispatcher.BeginInvoke(new Action(() =>
-    {
-        _folderChangeTimer ??= CreateFolderChangeTimer();
-        _folderChangeTimer.Stop();
-        _folderChangeTimer.Start();
-    }));
-
-    private DispatcherTimer CreateFolderChangeTimer()
-    {
-        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(300) };
-        timer.Tick += (_, _) => ApplyFolderChange();
-        return timer;
-    }
+    // Raised on a background thread, already debounced and already after the index caught up; the card
+    // only has to get back to its own thread.
+    private void OnWatchedFolderChanged() =>
+        Application.Current?.Dispatcher.BeginInvoke(new Action(ApplyFolderChange));
 
     private void ApplyFolderChange()
     {
-        _folderChangeTimer?.Stop();
         var scope = _window?.ViewModel.SearchScope;
         if (string.IsNullOrEmpty(scope))
             return;
@@ -214,30 +189,14 @@ public class InlineSearchManager : IDisposable
             return;
 
         _window!.ViewModel.Search.PerformSearch(_window.SearchBox.SearchText ?? string.Empty);
-        // The service applies USN batches up to a second after the file itself is gone, so the re-run
-        // above can still stream the deleted row back out of the index. One settle pass later both
-        // sources agree with the folder.
-        _folderSettleTimer ??= CreateFolderSettleTimer();
-        _folderSettleTimer.Stop();
-        _folderSettleTimer.Start();
-    }
-
-    private DispatcherTimer CreateFolderSettleTimer()
-    {
-        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(1200) };
-        timer.Tick += (_, _) =>
-        {
-            timer.Stop();
-            if (_window is { IsVisible: true })
-                _window.ViewModel.Search.PerformSearch(_window.SearchBox.SearchText ?? string.Empty);
-        };
-        return timer;
     }
 
     private void DisposeFolderWatcher()
     {
-        _folderWatcher?.Dispose();
-        _folderWatcher = null;
+        _folderWatch?.Dispose();
+        _folderWatch = null;
+        if (_watchedFolder != null)
+            PluginSdk.Services.DirectoryIndexerService.UnregisterDirectories(FolderWatchKey);
         _watchedFolder = null;
     }
 
@@ -290,6 +249,11 @@ public class InlineSearchManager : IDisposable
     // mid-typing -- e.g. reading a \\wsl$ result's icon/date on a background thread wakes the WSL VM, whose
     // cold start briefly flashes a conhost that grabs the foreground. Wait a moment and only close if the
     // foreground really left both Explorer and this window (i.e. it didn't just bounce back).
+    //
+    // Note what the two exemptions below do NOT cover: a card docked to a file dialog. A dialog is neither
+    // Explorer nor desktop, so IsExplorerOrDesktopActive answers false while the user is sitting in the very
+    // dialog the card is docked to, and a foreground that landed back on the dialog is not the card either.
+    // Which dialog was foreground at the tick is therefore logged, not guessed at.
     private void ScheduleCloseOnExplorerDeactivated()
     {
         if (_window == null) return;
@@ -298,16 +262,23 @@ public class InlineSearchManager : IDisposable
         {
             timer.Stop();
             if (_window == null) return;
-            if (_explorerTracker.IsExplorerOrDesktopActive) return; // focus bounced back to Explorer/Desktop
             var fg = InlineSearchWindowNativeMethods.GetForegroundWindow();
             var self = new System.Windows.Interop.WindowInteropHelper(_window).Handle;
+            Logger.Log(
+                $"[InlineSearchManager] Deactivation settle: explorerOrDesktop={_explorerTracker.IsExplorerOrDesktopActive} "
+                + $"fg=0x{fg:x} card=0x{self:x} docked=0x{_currentHostHwnd:x} "
+                + $"dialog={_explorerTracker.IsActiveWindowDialog} tracked=0x{_explorerTracker.ActiveHwnd:x}.",
+                LogLevel.Debug);
+            if (_explorerTracker.IsExplorerOrDesktopActive) return; // focus bounced back to Explorer/Desktop
             if (fg == self) return; // focus bounced back to the inline window itself
             CloseInlineSearch("ExplorerDeactivated");
         };
         timer.Start();
     }
 
-    public void CloseInlineSearch(string reason = "Unknown") => CloseInlineSearch(reason, null);
+    // Every caller has to name itself: a dismissal that only says "Unknown" cannot be told apart from the
+    // dozen other ways this window gets put away, which is how one report took three rounds to place.
+    public void CloseInlineSearch(string reason) => CloseInlineSearch(reason, null);
 
     // deferUntil: null on the initial (outermost) call -- set to a real deadline the first time this
     // has to defer, so the recursive BeginInvoke retries below share one bounded wait instead of each
@@ -362,6 +333,12 @@ public class InlineSearchManager : IDisposable
         ResetHookState();
 
         var win = _window;
+        // Read before the hide, while the card is still on screen: Hide() makes the OS move the foreground
+        // itself, so the restore below needs to know who held it while the card was up, and which window
+        // the card was docked to.
+        var ownHwnd = new System.Windows.Interop.WindowInteropHelper(win).Handle;
+        var foregroundAtHide = InlineSearchWindowNativeMethods.GetForegroundWindow();
+        var hostHwnd = _currentHostHwnd;
         _currentHostHwnd = IntPtr.Zero;
         win.ViewModel.Monitor.StopStatusTimer();
         // Parked, not destroyed. A card built for every summon brings its view model, its visual tree and its
@@ -372,6 +349,13 @@ public class InlineSearchManager : IDisposable
         win.RestoreKeyboardLayout();
         win.Hide();
         WindowParking.Park(win);
+        // Hand the foreground back to the window the card was docked to. Hiding a foreground window makes
+        // the OS pick whatever comes next in z-order, and the next window in z-order is not necessarily
+        // the one the user was working in -- this is the "another window jumped in front of Explorer the
+        // moment the card went away" report, and it also costs the user the next keystroke aimed at
+        // Explorer.
+        if (ShouldRestoreHostForeground(hostHwnd, foregroundAtHide, ownHwnd))
+            InlineSearchWindowNativeMethods.SetForegroundWindow(hostHwnd);
         // After the park, so the card is off its host before anything else can destroy the host and take the
         // card with it: a parked card is meant to survive and be re-docked by the next summon.
         win.ReleaseHost();
@@ -389,6 +373,13 @@ public class InlineSearchManager : IDisposable
 
         Logger.Log($"[InlineSearchManager] InlineSearchWindow dismissed and parked. Reason: {reason}", LogLevel.Debug);
     }
+
+    // The foreground only has to be handed back when the card was actually holding it and we know the
+    // window it was docked to. A card closed because the user left Explorer, or clicked into another app,
+    // no longer has the foreground -- restoring over whatever they moved to would fight the user, the same
+    // trap QuickSearchWindowController.ShouldRestoreForeground documents for the quick window.
+    internal static bool ShouldRestoreHostForeground(IntPtr hostHwnd, IntPtr foregroundAtHide, IntPtr ownHwnd)
+        => hostHwnd != IntPtr.Zero && hostHwnd != ownHwnd && foregroundAtHide == ownHwnd;
 
     // Idempotent: the only state that outlives the card lives in the hook process, so it is also reachable
     // when the card was destroyed underneath us and there is nothing left to hide or park.
@@ -422,16 +413,6 @@ public class InlineSearchManager : IDisposable
     {
         CloseInlineSearch("Dispose");
         DisposeFolderWatcher();
-        if (_folderChangeTimer != null)
-        {
-            _folderChangeTimer.Stop();
-            _folderChangeTimer = null;
-        }
-        if (_folderSettleTimer != null)
-        {
-            _folderSettleTimer.Stop();
-            _folderSettleTimer = null;
-        }
         // The only place the card is destroyed: it outlives every summon now, and closing it is what releases
         // its view model's search-service session and its watchdog timer.
         _window?.Close();

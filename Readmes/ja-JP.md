@@ -9,7 +9,7 @@
 > [!CAUTION]
 > **セキュリティ警告：公式ソースのみから Lertaro をダウンロードしてください。** 安全のため、Lertaro は公式リポジトリ、公式ウェブサイト、[GitHub Releases](https://github.com/Lertaro/Lertaro/releases) からのみダウンロードしてください。未確認のソースやリポジトリからファイルをダウンロードしたり実行したりしないでください。
 
-Lertaro は、**.NET 10 (WPF)** をベースに構築された超軽量・高速・高拡張性を誇る Windows 向けグローバル検索およびランチャーツールです。**Listary** や **Everything** のモダンなオープンソース代替として、NTFS の **USN ジャーナル** および $MFT を直接読み取り、低リソース消費で瞬時のファイル検索を実現します。
+Lertaro は **Listary** や **Everything** に代わるオープンソースのファイル検索・ランチャーツールです（**.NET 10 (WPF)** 製、Windows 向け）。NTFS の **USN ジャーナル** と $MFT を直接読み取ってローカルドライブをインデックスし、ミリ秒単位で結果を返します。リソース消費もわずかです。
 
 📖 **[完全ドキュメント・ユーザーマニュアル・開発者マニュアル](https://lertaro.github.io/ja-JP/)**
 
@@ -44,12 +44,6 @@ Lertaro は、**.NET 10 (WPF)** をベースに構築された超軽量・高速
 - `make.bat` —— `dist/` ディレクトリに x64 および ARM64 の Release ビルド（インストーラーおよびポータブル版）を生成します。
 
 詳細なアーキテクチャ設計とプラグイン SDK については[開発者マニュアル](https://lertaro.github.io/ja-JP/dev-guide/)をご参照ください。
-
-## 🎁 寄付とサポート
-
-Lertaro がお役に立ちましたら、開発継続へのご支援をご検討いただけますと幸いです！
-
-- **USDT (TRC20)**：`TNDh3husX1trDW2ZPm4ZZYdoCoCRCZQXn5`
 
 ## ライセンス
 

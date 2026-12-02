@@ -4,10 +4,8 @@ using Lertaro.PluginSdk.Services;
 
 namespace Lertaro.App.ViewModels.Settings.Plugins;
 
-// Owns the Object/Array-field behavior for a PluginConfigFieldViewModel -- loading child items from
-// settings, adding/removing array rows, and re-serializing children back into LocalValueStore. Split
-// out purely to keep PluginConfigFieldViewModel under the file-length limit; this class has no
-// state of its own, it always operates on the one field that owns it.
+// Loads Object/Array children, adds or removes array rows, and serializes them to the owning field's
+// LocalValueStore.
 internal sealed class PluginConfigArrayFieldSupport
 {
     private readonly PluginConfigFieldViewModel _field;
@@ -140,6 +138,25 @@ internal sealed class PluginConfigArrayFieldSupport
         SaveArrayFromChildren();
         return duplicate || _field.SelectedArrayItem.Children.Any(c => !string.IsNullOrEmpty(c.ConflictWarning))
             ? TranslationService.Get("Plugins_EntryConflict") : string.Empty;
+    }
+
+    /// <summary>Deletes every row whose first FilePath/FolderPath child is unreachable right now.
+    /// The child is matched by key, so unrelated text (a display name) cannot keep a dead row alive.</summary>
+    public void ClearInvalid()
+    {
+        var pathField = _field.SchemaField.SubFields?
+            .FirstOrDefault(sf => sf.FieldType is ConfigFieldType.FilePath or ConfigFieldType.FolderPath);
+        if (pathField == null) return;
+
+        foreach (var item in _field.ArrayItems.ToList())
+        {
+            var path = item.Children.FirstOrDefault(c => c.SchemaField.Key == pathField.Key)?.LocalValueStore as string;
+            if (_field.PluginId == "Lertaro.Plugins.FolderCascader" && _field.SchemaField.Key == "Folders"
+                && (path == "-" || item.Children.Any(c => c.SchemaField.Key == "Name" && c.LocalValueStore is "-")))
+                continue;
+            if (!FavoritePathResolver.IsPathAvailable(path))
+                item.DeleteCommand.Execute(null);
+        }
     }
 
     private void AddArrayItemViewModel(object? itemValue)

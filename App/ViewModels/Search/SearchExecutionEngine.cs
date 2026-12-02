@@ -1,3 +1,4 @@
+using Lertaro.PluginSdk.Helpers;
 using Lertaro.Core;
 using Lertaro.Core.SearchIndex;
 using Lertaro.App.Services;
@@ -13,17 +14,27 @@ internal sealed class SearchExecutionEngine : IDisposable
 {
     private readonly SearchService _searchService;
     private readonly SearchStreamRenderer _streamRenderer;
+    private readonly Func<SearchCategoryFilter> _getCategory;
     // Per-engine, and the engine lives exactly as long as its window -- see DirectChildrenListingCache.
     private readonly DirectChildrenListingCache _directChildrenListing = new();
     private readonly object _searchCtsLock = new();
     private CancellationTokenSource? _searchCts;
     private CancellationTokenSource? _debounceCts;
     private int _searchVersion;
+    // ponytail: four synchronous plugin passes can be stuck at once; cancelled waiters never enter.
+    // Uninterruptible plugin calls require process isolation to recover these permits after a hang.
+    private static readonly SemaphoreSlim InstantProviderGate = new(4, 4);
 
-    public SearchExecutionEngine(SearchService searchService)
+    internal CancellationToken CurrentCancellationToken
+    {
+        get { lock (_searchCtsLock) return _searchCts?.Token ?? new CancellationToken(canceled: true); }
+    }
+
+    public SearchExecutionEngine(SearchService searchService, Func<SearchCategoryFilter>? getCategory = null)
     {
         _searchService = searchService;
         _streamRenderer = new SearchStreamRenderer(searchService, () => Volatile.Read(ref _searchVersion));
+        _getCategory = getCategory ?? (() => SearchCategoryFilter.All);
     }
 
     public void QueueSearch(
@@ -32,7 +43,7 @@ internal sealed class SearchExecutionEngine : IDisposable
         bool isInlineSearchContext,
         int fileLimit,
         int appLimit,
-        Func<List<SearchResult>?, string?, List<AppSearchResult>> resultMapper,
+        Func<List<SearchResult>?, string?, CancellationToken, List<AppSearchResult>> resultMapper,
         Action<bool> onSearchStateChanged,
         Action<List<AppSearchResult>, string, bool> onResultsUpdated,
         Action? onLocalServiceUnavailable = null,
@@ -55,7 +66,8 @@ internal sealed class SearchExecutionEngine : IDisposable
         // once per settled query rather than once per keystroke. For work that must overlap the search
         // but must not be repeated for characters the user typed and then replaced.
         Action? beforeSearch = null,
-        Func<string?, List<AppSearchResult>>? collectInstantResults = null, string? fileTypeRule = null)
+        Func<string?, List<AppSearchResult>>? collectInstantResults = null,
+        SearchCategoryFilter typeCategory = SearchCategoryFilter.All, string? fileTypeRule = null)
     {
         // The previous query is obsolete as soon as input changes, including while the new one
         // debounces. Otherwise its rows keep repainting ahead of the next keystroke.
@@ -64,7 +76,7 @@ internal sealed class SearchExecutionEngine : IDisposable
         var delay = string.IsNullOrEmpty(query) || query.Length <= 1 ? 0 : (fileLimit > 100 ? 150 : 30);
         if (delay == 0)
         {
-            PerformSearch(query, searchScope, isInlineSearchContext, fileLimit, appLimit, resultMapper, onSearchStateChanged, onResultsUpdated, onLocalServiceUnavailable, shouldEmitInstantResults, bypassExclusions, resultMapperConsumesBatches, onReceivedCountUpdated, scopeDirective, instantQuery, emitInstantResults, beforeSearch, collectInstantResults, fileTypeRule);
+            PerformSearch(query, searchScope, isInlineSearchContext, fileLimit, appLimit, resultMapper, onSearchStateChanged, onResultsUpdated, onLocalServiceUnavailable, shouldEmitInstantResults, bypassExclusions, resultMapperConsumesBatches, onReceivedCountUpdated, scopeDirective, instantQuery, emitInstantResults, beforeSearch, collectInstantResults, typeCategory, fileTypeRule);
             return;
         }
 
@@ -72,7 +84,7 @@ internal sealed class SearchExecutionEngine : IDisposable
         _debounceCts = cts;
         var token = cts.Token;
         _ = RunDebouncedSearchAsync(Task.Delay(delay, token), System.Windows.Application.Current.Dispatcher,
-            () => PerformSearch(query, searchScope, isInlineSearchContext, fileLimit, appLimit, resultMapper, onSearchStateChanged, onResultsUpdated, onLocalServiceUnavailable, shouldEmitInstantResults, bypassExclusions, resultMapperConsumesBatches, onReceivedCountUpdated, scopeDirective, instantQuery, emitInstantResults, beforeSearch, collectInstantResults, fileTypeRule), token);
+            () => PerformSearch(query, searchScope, isInlineSearchContext, fileLimit, appLimit, resultMapper, onSearchStateChanged, onResultsUpdated, onLocalServiceUnavailable, shouldEmitInstantResults, bypassExclusions, resultMapperConsumesBatches, onReceivedCountUpdated, scopeDirective, instantQuery, emitInstantResults, beforeSearch, collectInstantResults, typeCategory, fileTypeRule), token);
     }
 
     internal static async Task RunDebouncedSearchAsync(Task delay, Dispatcher dispatcher, Action search, CancellationToken token)
@@ -103,7 +115,7 @@ internal sealed class SearchExecutionEngine : IDisposable
         bool isInlineSearchContext,
         int fileLimit,
         int appLimit,
-        Func<List<SearchResult>?, string?, List<AppSearchResult>> resultMapper,
+        Func<List<SearchResult>?, string?, CancellationToken, List<AppSearchResult>> resultMapper,
         Action<bool> onSearchStateChanged,
         Action<List<AppSearchResult>, string, bool> onResultsUpdated,
         Action? onLocalServiceUnavailable = null,
@@ -122,7 +134,8 @@ internal sealed class SearchExecutionEngine : IDisposable
         // work that should overlap the search -- and must not be repeated for every character typed --
         // hangs it here rather than reimplementing the delay.
         Action? beforeSearch = null,
-        Func<string?, List<AppSearchResult>>? collectInstantResults = null, string? fileTypeRule = null)
+        Func<string?, List<AppSearchResult>>? collectInstantResults = null,
+        SearchCategoryFilter typeCategory = SearchCategoryFilter.All, string? fileTypeRule = null)
     {
         Logger.Log($"[SearchExecutionEngine] Performing search: '{query}', scope: '{searchScope}'", LogLevel.Debug);
         CancelPendingSearch();
@@ -143,6 +156,11 @@ internal sealed class SearchExecutionEngine : IDisposable
         }
 
         var token = cts.Token;
+        // A type trigger ("Files", "Folders") narrows the index walk itself, so its budget is spent on the one
+        // kind the list may show. A filter tab already narrower than All wins: the mapper still keeps only the
+        // triggered kind, so the two together answer their intersection.
+        var tabCategory = _getCategory();
+        var category = tabCategory == SearchCategoryFilter.All ? typeCategory : tabCategory;
         // High-priority whole paths are searched separately too: the engine truncates by name relevance
         // before this client can apply the priority, so an ordinary name inside a promoted folder would
         // otherwise never reach the ranking. Resolved once per search; the rule set caches per settings.
@@ -155,8 +173,9 @@ internal sealed class SearchExecutionEngine : IDisposable
         // recognising it), but their rows are highlighted against `query` -- what the file search beside
         // them was matched with, with that word (and any :token suffix) already taken off. Same split
         // BuildQuickResults makes, so a row painted from either path highlights identically.
-        if (emitInstantResults)
-            EmitInstantResults(instantQuery ?? query, query, isInlineSearchContext, searchVersion, token, onResultsUpdated, shouldEmitInstantResults, commandDirectory, collectInstantResults);
+        var instantSearchTask = emitInstantResults
+            ? EmitInstantResults(instantQuery ?? query, query, isInlineSearchContext, searchVersion, token, onResultsUpdated, shouldEmitInstantResults, commandDirectory, collectInstantResults)
+            : null;
         _ = Task.Run(async () =>
         {
             try
@@ -173,14 +192,14 @@ internal sealed class SearchExecutionEngine : IDisposable
                     var contextDirectory = commandDirectory;
                     if (!string.IsNullOrEmpty(contextDirectory))
                     {
-                        await RenderInlineSearchAsync(query, contextDirectory, fileLimit, appLimit, resultMapper, searchVersion, onResultsUpdated, token, onLocalServiceUnavailable, bypassExclusions, folderScope, priorityRoots, fileTypeRule).ConfigureAwait(false);
+                        await RenderInlineSearchAsync(query, contextDirectory, fileLimit, appLimit, resultMapper, searchVersion, onResultsUpdated, token, onLocalServiceUnavailable, bypassExclusions, folderScope, priorityRoots, category, instantSearchTask, fileTypeRule).ConfigureAwait(false);
                         return;
                     }
                 }
 
                 var streamingScope = tracker.IsActiveWindowExplorer ? searchScope : null;
                 var streamingContextDirectory = commandDirectory;
-                await _streamRenderer.RenderAsync(query, streamingScope, streamingContextDirectory, fileLimit, appLimit, resultMapper, searchVersion, onResultsUpdated, token, onLocalServiceUnavailable: onLocalServiceUnavailable, bypassExclusions: bypassExclusions, resultMapperConsumesBatches: resultMapperConsumesBatches, onReceivedCountUpdated: onReceivedCountUpdated, scopeDirective: scopeDirective, foldersOnly: folderScope, priorityRoots: priorityRoots, fileTypeRule: fileTypeRule).ConfigureAwait(false);
+                await _streamRenderer.RenderAsync(query, streamingScope, streamingContextDirectory, fileLimit, appLimit, resultMapper, searchVersion, onResultsUpdated, token, onLocalServiceUnavailable: onLocalServiceUnavailable, bypassExclusions: bypassExclusions, resultMapperConsumesBatches: resultMapperConsumesBatches, onReceivedCountUpdated: onReceivedCountUpdated, scopeDirective: scopeDirective, foldersOnly: folderScope, priorityRoots: priorityRoots, category: category, instantSearchTask: instantSearchTask, fileTypeRule: fileTypeRule).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -225,6 +244,7 @@ internal sealed class SearchExecutionEngine : IDisposable
     public void InvalidateDirectoryListing(string? directory)
     {
         _directChildrenListing.Invalidate(directory);
+        _searchService.InvalidateLiveDirectory(directory);
     }
 
     public void CancelPendingSearch()
@@ -258,14 +278,15 @@ internal sealed class SearchExecutionEngine : IDisposable
         string contextDirectory,
         int fileLimit,
         int appLimit,
-        Func<List<SearchResult>?, string?, List<AppSearchResult>> resultMapper,
+        Func<List<SearchResult>?, string?, CancellationToken, List<AppSearchResult>> resultMapper,
         int searchVersion,
         Action<List<AppSearchResult>, string, bool> onResultsUpdated,
         CancellationToken token,
         Action? onLocalServiceUnavailable,
         bool bypassExclusions,
         bool folderScope,
-        IReadOnlyList<string> priorityRoots, string? fileTypeRule)
+        IReadOnlyList<string> priorityRoots,
+        SearchCategoryFilter category, Task? instantSearchTask, string? fileTypeRule)
     {
         var localMatches = new List<AppSearchResult>();
         var rankRules = ExclusionRuleSet.From(UserSettings.Load());
@@ -316,10 +337,20 @@ internal sealed class SearchExecutionEngine : IDisposable
 
         await _streamRenderer.RenderAsync(query, null, contextDirectory, fileLimit, appLimit, resultMapper, searchVersion, onResultsUpdated, token,
             GetLocalSnapshot, () => Volatile.Read(ref localUpdateVersion), localSearchTask, onLocalServiceUnavailable, bypassExclusions,
-            foldersOnly: folderScope, priorityRoots: priorityRoots, fileTypeRule: fileTypeRule).ConfigureAwait(false);
+            foldersOnly: folderScope, priorityRoots: priorityRoots, category: category, instantSearchTask: instantSearchTask, fileTypeRule: fileTypeRule).ConfigureAwait(false);
     }
 
-    private void EmitInstantResults(
+    internal static async Task<List<AppSearchResult>> RunInstantProviderAsync(Func<List<AppSearchResult>> collect, CancellationToken token)
+    {
+        await InstantProviderGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            return await Task.Run(collect, token).ConfigureAwait(false);
+        }
+        finally { InstantProviderGate.Release(); }
+    }
+
+    private async Task EmitInstantResults(
         string query,
         string highlightQuery,
         bool isInlineSearchContext,
@@ -327,20 +358,27 @@ internal sealed class SearchExecutionEngine : IDisposable
         CancellationToken token,
         Action<List<AppSearchResult>, string, bool> onResultsUpdated,
         Func<bool>? shouldEmitInstantResults, string? contextDirectory,
-        Func<string?, List<AppSearchResult>>? collectInstantResults) => _ = Task.Run(() =>
-                                                      {
-                                                          var instantResults = collectInstantResults?.Invoke(contextDirectory) ?? new List<AppSearchResult>();
-                                                          if (collectInstantResults == null)
-                                                              PluginSearchResultMapper.AddInstantResults(instantResults, query, highlightQuery, isInlineSearchContext, contextDirectory);
-                                                          if (instantResults.Count == 0 || token.IsCancellationRequested)
-                                                              return;
+        Func<string?, List<AppSearchResult>>? collectInstantResults)
+    {
+        try
+        {
+            var rows = await RunInstantProviderAsync(() =>
+            {
+                if (collectInstantResults != null) return collectInstantResults(contextDirectory);
+                var results = new List<AppSearchResult>();
+                PluginSearchResultMapper.AddInstantResults(results, query, highlightQuery, isInlineSearchContext, contextDirectory);
+                return results;
+            }, token).ConfigureAwait(false);
+            if (rows.Count == 0 || token.IsCancellationRequested) return;
 
-                                                          _ = System.Windows.Application.Current?.Dispatcher.BeginInvoke(new Action(() =>
-                                                          {
-                                                              if (token.IsCancellationRequested || searchVersion != Volatile.Read(ref _searchVersion))
-                                                                  return;
-                                                              if (shouldEmitInstantResults?.Invoke() ?? true)
-                                                                  onResultsUpdated(instantResults, string.Empty, false);
-                                                          }), DispatcherPriority.Background);
-                                                      }, token);
+            await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
+            {
+                if (!token.IsCancellationRequested && searchVersion == Volatile.Read(ref _searchVersion)
+                    && (shouldEmitInstantResults?.Invoke() ?? true))
+                    onResultsUpdated(rows, string.Empty, false);
+            }, DispatcherPriority.Background, token).Task.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { Logger.Log($"[SearchExecutionEngine] Instant results failed: {ex}", LogLevel.Error); }
+    }
 }

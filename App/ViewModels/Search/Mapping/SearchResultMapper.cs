@@ -3,7 +3,6 @@ using Lertaro.Core.SearchIndex;
 using Lertaro.App.ViewModels.Search.Dispatch;
 using Lertaro.App.Services.Plugin;
 using Lertaro.PluginSdk.Abstractions.Plugins;
-using Lertaro.PluginSdk.Services;
 
 using SearchWindowType = Lertaro.PluginSdk.Abstractions.SearchWindowType;
 
@@ -13,6 +12,51 @@ public static class SearchResultMapper
 {
     private static readonly IReadOnlySet<string> EmptyTracePaths =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    // Owned by one query's render callback. Cache only match evidence, never mutable UI rows or the
+    // global ordering: history, favorites, plugin rows and type priority still participate per paint.
+    internal sealed class QuickFileMatchCache
+    {
+        private readonly Dictionary<(string Name, string Path, bool IsDir), MatchEvidenceResult> _matches = new();
+        private string? _query;
+        private bool _fuzzy;
+        private bool _andFirst;
+        private long _aliasRevision;
+        private HashSet<byte>? _disabledAliases;
+        private FuzzyQuery _parsed;
+
+        internal FuzzyQuery Prepare(string query)
+        {
+            var disabled = SearchContext.DisabledAliasIds;
+            if (_query != query || _fuzzy != SearchContext.FuzzyMatchEnabled || _andFirst != SearchContext.AndFirstPrecedence
+                || _aliasRevision != AliasProviderRegistry.QueryRevision
+                || !(_disabledAliases == null ? disabled == null : disabled != null && _disabledAliases.SetEquals(disabled)))
+            {
+                _query = query;
+                _fuzzy = SearchContext.FuzzyMatchEnabled;
+                _andFirst = SearchContext.AndFirstPrecedence;
+                _aliasRevision = AliasProviderRegistry.QueryRevision;
+                _disabledAliases = disabled == null ? null : new(disabled);
+                _parsed = FuzzyQuery.Parse(query);
+                _matches.Clear();
+            }
+            return _parsed;
+        }
+
+        internal MatchEvidenceResult Match(SearchResult result, FuzzyQuery query)
+        {
+            var key = (result.Name, result.Path, result.IsDir);
+            if (!_matches.TryGetValue(key, out var match))
+                _matches.Add(key, match = MatchFile(result, query));
+            return match;
+        }
+    }
+
+    private static MatchEvidenceResult MatchFile(SearchResult result, FuzzyQuery query)
+    {
+        var matched = query.RankWithEvidence(result.Name, MatchEvidenceField.FileName, isDirectory: result.IsDir);
+        return matched.Rank.IsMatch ? matched : new(query.FallbackRank(result.Path), MatchEvidence.LegacyUnknown);
+    }
 
     /// <summary>
     /// One pass over the instant-result providers and the search-action plugins, kept for the rest of a
@@ -33,9 +77,12 @@ public static class SearchResultMapper
     /// </remarks>
     internal sealed class InstantPassCache
     {
-        public bool Collected;
+        public volatile bool Collected;
         public readonly List<AppSearchResult> Rows = new();
         public bool HasPluginSearchActions;
+
+        internal List<AppSearchResult> GetRows(Func<PluginSdk.Abstractions.ISearchResult, bool>? categoryFilter) =>
+            !Collected ? [] : categoryFilter == null ? Rows : Rows.FindAll(row => categoryFilter(row));
     }
 
     internal static List<AppSearchResult> CollectInstantPass(InstantPassCache pass, string rawQuery, string query, bool isInlineWindow, string? contextDirectory,
@@ -88,22 +135,30 @@ public static class SearchResultMapper
     private static readonly IReadOnlyDictionary<string, int> EmptyUsage =
         new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
-    internal static List<AppSearchResult> BuildQuickResults(List<SearchResult>? fileResults, string query, string? scope, string? contextDirectory, bool isInlineWindow, string? rawQuery = null, bool skipDisplayCap = false, FileFilterScopeDirective? fileFilterScope = null, bool folderScope = false, InstantPassCache? instantPass = null, RankContext? rankContext = null, QuickSearchRankingTrace? rankingTrace = null, string? fileTypeRule = null)
+    internal static List<AppSearchResult> BuildQuickResults(List<SearchResult>? fileResults, string query, string? scope, string? contextDirectory, bool isInlineWindow, string? rawQuery = null, bool skipDisplayCap = false, FileFilterScopeDirective? fileFilterScope = null, bool folderScope = false, InstantPassCache? instantPass = null, RankContext? rankContext = null, QuickSearchRankingTrace? rankingTrace = null, Func<PluginSdk.Abstractions.ISearchResult, bool>? categoryFilter = null, CancellationToken cancellationToken = default, QuickFileMatchCache? fileMatchCache = null, string? fileTypeRule = null)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var uiResults = new List<AppSearchResult>();
         var engineCandidateCount = fileResults?.Count ?? 0;
         var preRankingDrops = rankingTrace != null
             ? new List<RankingDroppedCandidate>()
             : null;
-        string[]? beforeDirectoryFilter = rankingTrace != null && fileResults != null
+        var beforeDirectoryFilter = rankingTrace != null && fileResults != null
             ? fileResults.Select(result => result.Path).ToArray()
             : null;
         // One pass over the plugin providers per search, not per paint. This method IS a paint callback --
         // the quick and inline windows re-run it on every intermediate paint of a streaming search, and a
         // paint cannot reach the screen until the pass below finishes. See InstantPassCache.
-        instantPass ??= new InstantPassCache();
-        CollectInstantPass(instantPass, rawQuery ?? query, query, isInlineWindow, contextDirectory);
-        uiResults.AddRange(instantPass.Rows);
+        // A supplied cache is collected independently by the engine. Read only its published answer:
+        // waiting for its lock here would put every file paint behind the slowest synchronous plugin.
+        if (fileTypeRule == null && instantPass == null)
+        {
+            instantPass = new InstantPassCache();
+            CollectInstantPass(instantPass, rawQuery ?? query, query, isInlineWindow, contextDirectory);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (fileTypeRule == null && instantPass != null)
+            uiResults.AddRange(instantPass.GetRows(categoryFilter));
         var prefixCount = uiResults.Count(result =>
             !result.IsEmptyResult && !result.IsSearchSectionHeader &&
             !string.IsNullOrWhiteSpace(result.FullPath) && result.FullPath != "__SHOW_MORE__");
@@ -166,17 +221,13 @@ public static class SearchResultMapper
 
         var historyUsage = RecentUsage();
 
-        // Quick-window-only: the user-orderable result-type order (RankedCandidate.TypeRank) is a
-        // section-local group inside RankPolicy.BuildKey/RankKeyComparer, not a group above the sections
-        // or above the evidence grade. Pinned, Boosted and Low compare it only as the final tie-break
-        // after grade, priority, history band and match quality have tied, and only between the three
-        // built-in buckets. Every file-backed row (index files,
-        // favorites, history, Windows' Recent) starts on FilesTypeRank so those rows stay one group; a
-        // shortcut then borrows the better of that rank and the application type's (below). The inline
-        // window never consults the list at all.
+        // Quick Search uses type order after match placement and before coverage. Files, favorites,
+        // history, and Windows Recent share this mapping; directories use Folders and shortcuts
+        // borrow the better of Files and Applications. Inline Search has no configured type order.
         var typeOrder = isInlineWindow ? new List<string>() : UserSettings.Load().ResultTypeOrder;
         var typeRanks = SearchResultTypePriority.BuildRanks(typeOrder);
         var filesTypeRank = SearchResultTypePriority.Rank(SearchResultTypePriority.FilesTypeId, typeRanks);
+        var foldersTypeRank = SearchResultTypePriority.Rank(SearchResultTypePriority.FoldersTypeId, typeRanks);
 
         // A .lnk/.appref-ms is a file row that is also an application shortcut. Taking the better of
         // the two ranks keeps the user's "Applications first" order working for shortcuts the app provider
@@ -216,10 +267,8 @@ public static class SearchResultMapper
             }
         }
 
-        // Favorites, history-matched files, searchable items (apps/settings), and remaining file
-        // results all compete on ONE list: section first, then that section's key chain (evidence grade,
-        // preference/type/favorite/priority/history band, quality, common tail). A better evidence grade
-        // never loses to a type order; history only tie-breaks inside the same section and grade.
+        // Merge all file-backed sources before ranking by section and effective evidence grade.
+        // History affects order within a grade; GradeForRanking applies the file/directory caps.
         var candidates = new List<RankedCandidate>();
         var shadowAliasCandidates = rankingTrace != null
             ? new List<RankedCandidate>()
@@ -232,7 +281,7 @@ public static class SearchResultMapper
         // on a broad query), and the string-based ComputeMatchRank re-parsed the query on every one of
         // them -- Parse re-consults every alias provider's GetQueryForms, so with pinyin loaded that was
         // the dominant per-keystroke cost in this mapper.
-        var fuzzy = FuzzyQuery.Parse(query);
+        var fuzzy = fileMatchCache?.Prepare(query) ?? FuzzyQuery.Parse(query);
 
         // The history entry already remembers which query opened its path. Re-introduce existing paths
         // whose learned keyword matches this query even when the index's bounded first page omitted them.
@@ -395,26 +444,27 @@ public static class SearchResultMapper
             }
         }
 
-        // Only entered when nothing is triggered, or "Files" itself is the triggered type -- fileResults
-        // was already fetched from the backend using the trigger-stripped query (SearchDispatchController
-        // strips it before ever dispatching the search), so this gets the same clean-text recall any
-        // other type gets, not just whatever a trigger-polluted query happened to match.
-        if (preRankingDrops != null && fileResults != null && triggeredTypeId != null
-            && triggeredTypeId != SearchResultTypePriority.FilesTypeId)
-        {
-            foreach (var result in fileResults)
-                preRankingDrops.Add(new RankingDroppedCandidate(
-                    result.Path,
-                    RankingCandidateSource.FileIndex,
-                    null,
-                    RankingProviderState.Unknown,
-                    0,
-                    RankingDropStage.TypeTriggerFilter));
-        }
-        if (fileResults != null && (triggeredTypeId == null || triggeredTypeId == SearchResultTypePriority.FilesTypeId))
+        // A row survives a type trigger only when it belongs to the triggered file bucket (see
+        // InTriggeredFileBucket) -- fileResults was already fetched from the backend using the
+        // trigger-stripped query (SearchDispatchController strips it before ever dispatching the search), so
+        // this gets the same clean-text recall any other type gets, not just whatever a trigger-polluted
+        // query happened to match.
+        if (fileResults != null)
         {
             foreach (var result in fileResults)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!InTriggeredFileBucket(result.IsDir, triggeredTypeId))
+                {
+                    preRankingDrops?.Add(new RankingDroppedCandidate(
+                        result.Path,
+                        RankingCandidateSource.FileIndex,
+                        null,
+                        RankingProviderState.Unknown,
+                        0,
+                        RankingDropStage.TypeTriggerFilter));
+                    continue;
+                }
                 var lookupPath = result.Path.Length > 3 && result.Path[^1] == '\\' ? result.Path.TrimEnd('\\') : result.Path;
                 var usage = historyUsage.TryGetValue(lookupPath, out var uc) ? uc : 0;
                 // A row the index returned whose own NAME does not match the query at all -- it was reached
@@ -423,14 +473,7 @@ public static class SearchResultMapper
                 // (SearchResultRelevance.Apply). Leaving it at NoMatch instead made this window order those
                 // rows by path length and name where the full window ordered the same rows by coverage: one
                 // query, two file orders, and exactly the many-CJK-files case pinyin search produces.
-                var matched = fuzzy.RankWithEvidence(result.Name, MatchEvidenceField.FileName, isDirectory: result.IsDir);
-                if (!matched.Rank.IsMatch)
-                {
-                    var fallback = fuzzy.FallbackRank(result.Path);
-                    // The engine may have accepted an alias or an ancestor path. FallbackRank has no branch
-                    // provenance, so keep evidence unknown rather than labelling it ParentPath by inference.
-                    matched = new MatchEvidenceResult(fallback, MatchEvidence.LegacyUnknown);
-                }
+                var matched = fileMatchCache?.Match(result, fuzzy) ?? MatchFile(result, fuzzy);
                 candidates.Add(new RankedCandidate(
                     SearchResultHelper.CreateUiResult(result, query, 0, isApplication: false, scope),
                     IsFavorite: false,
@@ -448,6 +491,7 @@ public static class SearchResultMapper
         // favorite, history, Windows Recent -- the searchable-item loop already carries the app rank) takes
         // the better of the two. Nothing moves when the app type is unlisted or ranked below Files.
         ApplyShortcutTypeRank(candidates, filesTypeRank, shortcutTypeRank);
+        ApplyFolderTypeRank(candidates, filesTypeRank, foldersTypeRank);
 
         // The history and favorite rows merged above never pass through the engine's own folder filter, so the
         // scope has to be re-applied to them here. Before ranking and before the display cap, so a dropped
@@ -476,9 +520,21 @@ public static class SearchResultMapper
 
         // Inline ordering is not traced because it uses a different history budget.
         var rankingPass = RankingPassTrace.Empty;
+        cancellationToken.ThrowIfCancellationRequested();
         var ordered = rankingTrace != null
             ? RankedCandidateOrdering.OrderWithTrace(candidates, rankContext, out rankingPass)
             : RankedCandidateOrdering.Order(candidates, rankContext);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // The filter runs HERE, before any cap. Filtering afterwards meant the cap had already thrown those
+        // rows away under the whole-result ordering: a short query ranks applications and folders first, so
+        // an audio tab received a list with no audio in it. Filtering first also makes the display cap
+        // meaningful again, because it then counts rows of the type the user asked for.
+        //
+        // The predicate is the one the selected filter row carries -- the same object the full window's
+        // sidebar counts and filters with -- so this list and that sidebar cannot disagree about a row.
+        if (categoryFilter != null)
+            ordered = ordered.Where(row => categoryFilter(row.Result)).ToList();
 
         IReadOnlyList<RankingProviderTrace> providerReadiness = Array.Empty<RankingProviderTrace>();
         if (rankingTrace != null)
@@ -528,7 +584,11 @@ public static class SearchResultMapper
         // grouping anyway (see its own composition logic). Same two-tier shape as before (show
         // everything under 10 total, else pad to ~8 then allow up to 50 with a "N more" marker) --
         // just applied to the now-unified candidate list instead of only file results.
-        if (skipDisplayCap || uiResults.Count + ordered.Count < 10)
+        // A filtered list skips the display cap entirely. The cap exists to keep the unfiltered list scrollable
+        // and to hand the overflow to "show more"; applying it to a filtered list would mean any magic number
+        // could hide the row the user is actually looking for. Inside one category there is nothing to
+        // overflow into -- the user asked for that type, so the list shows that type.
+        if (skipDisplayCap || categoryFilter != null || uiResults.Count + ordered.Count < 10)
         {
             foreach (var candidate in ordered)
             {
@@ -606,6 +666,36 @@ public static class SearchResultMapper
         RankingCandidateSource Source = RankingCandidateSource.Unknown,
         MatchEvidence Evidence = default,
         bool TypeRankApplies = true);
+
+    // Directories leave the Files rank for the Folders one, whatever source found them (index, favorite,
+    // history, Windows Recent). Only rows still on the Files rank move, so a provider row keeps its own type.
+    // A no-op while both buckets are unlisted (they share int.MaxValue).
+    internal static void ApplyFolderTypeRank(List<RankedCandidate> candidates, int filesTypeRank, int foldersTypeRank)
+    {
+        if (foldersTypeRank == filesTypeRank)
+            return;
+
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            var row = candidates[i];
+            if (row.Result.IsDir && row.TypeRank == filesTypeRank)
+                candidates[i] = row with
+                {
+                    TypeRank = foldersTypeRank,
+                    TypeRankApplies = SearchResultTypePriority.IsCoreTypeRank(foldersTypeRank),
+                };
+        }
+    }
+
+    // The file-index rows a type trigger keeps: every one with no trigger, files for "Files", directories
+    // for "Folders", none for any other type.
+    internal static bool InTriggeredFileBucket(bool isDir, string? triggeredTypeId) => triggeredTypeId switch
+    {
+        null => true,
+        SearchResultTypePriority.FilesTypeId => !isDir,
+        SearchResultTypePriority.FoldersTypeId => isDir,
+        _ => false,
+    };
 
     // A shortcut file is both a file row and an application shortcut, and it ranks as whichever identity the
     // user put first -- where the app provider never indexed it, the file row is the only row it has, so

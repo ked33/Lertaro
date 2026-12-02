@@ -3,8 +3,7 @@ using Lertaro.Core.Settings.Migration;
 
 namespace Lertaro.Core;
 
-// Split out purely to keep UserSettings.cs under the repository's per-file line limit; this class owns
-// persistence state and always operates on the UserSettings instance supplied by its caller.
+// Manages persistence for the supplied UserSettings instance.
 internal static class UserSettingsPersistence
 {
     private static readonly Lazy<string> UserDataDirectory = new(() =>
@@ -81,8 +80,17 @@ internal static class UserSettingsPersistence
         {
             var settings = JsonSerializer.Deserialize<UserSettings>(json);
             if (settings?.DisabledPluginAssemblies is null) return null;
+            var legacyDisplay = string.Empty;
+            if (settings.AdditionalSettings is { } additional && additional.Remove("DefaultSearchDisplay", out var display))
+                legacyDisplay = display.GetString() ?? string.Empty;
+            // Explicit per-window values, including following the cursor, take precedence over the old shared preference.
+            settings.SearchWindow.DefaultDisplay ??= legacyDisplay;
+            settings.MainWindow.DefaultDisplay ??= legacyDisplay;
             LegacyPluginSettingsMigration.ReadLegacy(json, settings);
             NormalizeHotkeys(settings);
+            settings.UiFontFamilies = UiFontSettings.Normalize(settings.UiFontFamilies);
+            settings.GitHubUpdateMirrors = UpdateMirrorSettings.Normalize(settings.GitHubUpdateMirrors);
+            settings.GitLabUpdateToken = UpdateMirrorSettings.NormalizeToken(settings.GitLabUpdateToken);
             IndexRuleMigration.Ensure(settings);
             return settings;
         }
@@ -107,6 +115,9 @@ internal static class UserSettingsPersistence
     public static bool Save(UserSettings settings)
     {
         NormalizeHotkeys(settings);
+        settings.UiFontFamilies = UiFontSettings.Normalize(settings.UiFontFamilies);
+        settings.GitHubUpdateMirrors = UpdateMirrorSettings.Normalize(settings.GitHubUpdateMirrors);
+        settings.GitLabUpdateToken = UpdateMirrorSettings.NormalizeToken(settings.GitLabUpdateToken);
         lock (CacheLock)
         {
             if (!SavePluginSettings(settings)) return false;

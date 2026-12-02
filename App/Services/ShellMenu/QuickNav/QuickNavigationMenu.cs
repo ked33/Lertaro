@@ -29,10 +29,11 @@ public static class QuickNavigationMenu
     // their asynchronous submenu loads can race each other.
     private static ContextMenu? _activeContextMenu;
 
-    public static void Show(int mouseX, int mouseY) => Show(mouseX, mouseY, null);
+    public static void Show(int mouseX, int mouseY) => Show(mouseX, mouseY, null, null);
 
-    internal static void Show(int mouseX, int mouseY, string? hoveredFolder)
+    internal static void Show(int mouseX, int mouseY, string? hoveredFolder, Func<bool>? isCurrentTrigger)
     {
+        if (isCurrentTrigger?.Invoke() == false) return;
         var tracker = InlineSearchManager.Instance.ExplorerTracker;
 
         // Captured now, before anything below (the helper window grabbing foreground, the popup sitting
@@ -49,7 +50,7 @@ public static class QuickNavigationMenu
         if (string.IsNullOrEmpty(path) || !Directory.Exists(path))
             path = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
-        ShowCore(mouseX, mouseY, trigger, path, contextDirectory, hoveredFolder);
+        ShowCore(mouseX, mouseY, trigger, path, contextDirectory, hoveredFolder, isCurrentTrigger);
     }
 
     public static void ShowFromKeyboard()
@@ -70,13 +71,14 @@ public static class QuickNavigationMenu
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
     }
 
-    private static void ShowCore(int mouseX, int mouseY, QuickNavTriggerContext trigger, string path, string? contextDirectory, string? hoveredFolder = null)
+    private static void ShowCore(int mouseX, int mouseY, QuickNavTriggerContext trigger, string path, string? contextDirectory,
+        string? hoveredFolder = null, Func<bool>? isCurrentTrigger = null)
     {
         var generation = ++_sessionGeneration;
         var previous = _activeContextMenu;
         _activeContextMenu = null;
         if (previous != null && previous.IsOpen) previous.IsOpen = false;
-        ShowMenu(mouseX, mouseY, generation, trigger, path, contextDirectory, hoveredFolder);
+        ShowMenu(mouseX, mouseY, generation, trigger, path, contextDirectory, hoveredFolder, isCurrentTrigger);
     }
 
     private static async Task<IReadOnlyList<string>> CaptureOpenedFoldersAsync()
@@ -97,8 +99,10 @@ public static class QuickNavigationMenu
         return PluginSdk.Services.ExplorerPathService.GetOpenedFolderPaths();
     }
 
-    private static void ShowMenu(int mouseX, int mouseY, int generation, QuickNavTriggerContext trigger, string path, string? contextDirectory, string? hoveredFolder)
+    private static void ShowMenu(int mouseX, int mouseY, int generation, QuickNavTriggerContext trigger, string path, string? contextDirectory,
+        string? hoveredFolder, Func<bool>? isCurrentTrigger)
     {
+        if (generation != _sessionGeneration || isCurrentTrigger?.Invoke() == false) return;
         // Hover identity is already resolved; all directory contents load only on submenu expansion.
         var dummyResult = new AppSearchResult
         {
@@ -161,9 +165,12 @@ public static class QuickNavigationMenu
             dpiScaleY = src.CompositionTarget.TransformFromDevice.M22;
         }
 
-        var helperWin = new MenuHelperWindow(mouseX * dpiScaleX, mouseY * dpiScaleY);
-        helperWin.Deactivated += (s, e) => { if (!IsShowingShellMenu) contextMenu.IsOpen = false; };
-        helperWin.Show();
+        // Providers and the opened-folder snapshot can complete after Explorer navigated elsewhere.
+        // Validate before the helper takes foreground itself; keyboard/menu summons have no mouse gate.
+        if (generation != _sessionGeneration || isCurrentTrigger?.Invoke() == false) return;
+        var helperWin = MenuHelperWindow.Acquire(mouseX, mouseY);
+        helperWin.LostActivation = () => { if (!IsShowingShellMenu) contextMenu.IsOpen = false; };
+        helperWin.Activate();
 
         var hwnd = new WindowInteropHelper(helperWin).Handle;
         // Show() normally activates this window. Avoid a second, asynchronous focus grab after
@@ -185,7 +192,6 @@ public static class QuickNavigationMenu
         if (App.HookClient != null)
         {
             App.HookClient.OnMouseClick += clickOutsideHandler;
-            App.HookClient.OnMouseDoubleClick += clickOutsideHandler;
             App.HookClient.OnMouseMiddleClick += clickOutsideHandler;
         }
 
@@ -197,27 +203,19 @@ public static class QuickNavigationMenu
             if (App.HookClient != null)
             {
                 App.HookClient.OnMouseClick -= clickOutsideHandler;
-                App.HookClient.OnMouseDoubleClick -= clickOutsideHandler;
                 App.HookClient.OnMouseMiddleClick -= clickOutsideHandler;
             }
-            helperWin.Close();
+            // Parked, not closed: the anchor is one window for the process (see MenuHelperWindow), and
+            // parking it is only right when no newer Show() has taken it over since this menu did -- the
+            // same guard the cleanup below needs, for the same reason.
+            if (generation == _sessionGeneration)
+                MenuHelperWindow.Release(helperWin);
 
-            // Every registered IQuickNavigationProvider/IDynamicActionProvider is a process-wide singleton
-            // (PluginManager holds one shared instance, reused by every Show() call) -- ClearSession wipes
-            // its handle->path lookup table, which the CURRENTLY OPEN menu's own submenu handles still
-            // point into. Rapid re-triggering (e.g. several quick middle-clicks) can open a NEWER menu
-            // before an OLDER one's Closed event has been delivered; when that stale event finally arrives
-            // here and this ran unconditionally, it cleared the newer menu's still-live session data out
-            // from under it, so hovering e.g. "This PC" resolved no path for its handle and rendered a
-            // visibly empty submenu even though the menu itself was still open and otherwise fine. Only
-            // clear when no NEWER Show() has started since this one did -- an older Closed event finding a
-            // mismatch just skips cleanup this time, which is harmless: the newer menu owns the shared
-            // provider session and will clear it when that menu eventually closes.
+            // Clear shared provider sessions only if no newer Show has started. A delayed Closed event
+            // from an older menu must not delete the newer menu's handle-to-path mappings.
             //
-            // Release everything the menu pulled in so memory falls back immediately on close: dispose the
-            // shell COM sessions (they own the native HMENU/HBITMAPs), drop the icon cache, then return
-            // the freed pages to the OS. Deferred + off the UI thread so WPF first tears down the menu
-            // visual tree (matching QuickSearch's hide path); otherwise the GC still sees it referenced.
+            // After WPF releases the menu tree, dispose Shell sessions and native handles, clear cached
+            // icons, and request memory maintenance off the UI thread.
             if (generation == _sessionGeneration)
             {
                 foreach (var provider in PluginManager.Instance.QuickNavigationProviders)
@@ -237,10 +235,7 @@ public static class QuickNavigationMenu
         contextMenu.IsOpen = true;
     }
 
-    // Thin forwarders to QuickNavigationMenuContentExtensions (split out to keep this file under the
-    // project's 300-line limit -- see that file's own header comment for what moved and why). Kept here,
-    // rather than having callers reach into the extensions class directly, because QuickNavigationSubMenuLoader
-    // already calls these two by this exact name (QuickNavigationMenu.CreateSeparator / .CreateMenuItem).
+    // Retains the menu-item construction entry points used by QuickNavigationSubMenuLoader.
     internal static Separator CreateSeparator()
     {
         var separator = QuickNavigationMenuContentExtensions.CreateSeparator();

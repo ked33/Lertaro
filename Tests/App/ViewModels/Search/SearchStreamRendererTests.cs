@@ -7,6 +7,38 @@ namespace Lertaro.App.Tests.ViewModels.Search;
 [TestClass]
 public sealed class SearchStreamRendererTests
 {
+    [TestMethod]
+    public async Task RenderWithLateResults_PublishesFilesBeforeWaitingForPlugins()
+    {
+        var plugin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var renders = new List<bool>();
+        var work = SearchStreamRenderer.RenderWithLateResultsAsync(
+            final => { renders.Add(final); return Task.CompletedTask; }, plugin.Task, CancellationToken.None);
+
+        CollectionAssert.AreEqual(new[] { false }, renders);
+        Assert.IsFalse(work.IsCompleted);
+        plugin.SetResult();
+        await work;
+
+        CollectionAssert.AreEqual(new[] { false, true }, renders);
+    }
+
+    [TestMethod]
+    public async Task RenderWithLateResults_NewInputCancelsTheWaitWithoutPublishingOldPlugins()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var plugin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var renders = new List<bool>();
+        var work = SearchStreamRenderer.RenderWithLateResultsAsync(
+            final => { renders.Add(final); return Task.CompletedTask; }, plugin.Task, cancellation.Token);
+
+        cancellation.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => work);
+        plugin.SetResult();
+
+        CollectionAssert.AreEqual(new[] { false }, renders);
+    }
+
     private static SearchResult Result(string path) => new() { Path = path };
 
     [TestMethod]
@@ -52,6 +84,17 @@ public sealed class SearchStreamRendererTests
             foldersOnly: false,
             searchScope: null,
             scopeDirective: new FileFilterScopeDirective(["X:\\OnlyHere"], "*")));
+        Assert.IsFalse(ScopedSearchRunner.ShouldRunShortcutSupplement(50, false, null, null, @"D:\Scoped\report"));
+    }
+
+    [TestMethod]
+    public void ShouldRunPriorityRoots_PreservesGlobalSupplementsButHonorsExplicitScopes()
+    {
+        Assert.IsTrue(ScopedSearchRunner.ShouldRunPriorityRoots("report", null, null, false));
+        Assert.IsFalse(ScopedSearchRunner.ShouldRunPriorityRoots(@"D:\Scoped\report", null, null, false));
+        Assert.IsFalse(ScopedSearchRunner.ShouldRunPriorityRoots("report", @"D:\Scoped", null, false));
+        Assert.IsFalse(ScopedSearchRunner.ShouldRunPriorityRoots("report", null, new([@"D:\Scoped"], "*"), false));
+        Assert.IsFalse(ScopedSearchRunner.ShouldRunPriorityRoots("report", null, null, true));
     }
 
     [DataRow(@"X:\Start\重复文件.lnk", true)]
@@ -59,7 +102,7 @@ public sealed class SearchStreamRendererTests
     [DataRow(@"X:\Apps\Tool.appref-ms", false)]
     [DataRow(@"X:\Build\PixPin.exe", false)]
     [DataRow(@"X:\Docs\note.txt", false)]
-    [DataTestMethod]
+    [TestMethod]
     public void IsSupplementShortcutPath_AdmitsExactlyWhatTheFilterSearches(string path, bool expected) =>
         Assert.AreEqual(expected, ScopedSearchRunner.IsSupplementShortcutPath(path));
 }

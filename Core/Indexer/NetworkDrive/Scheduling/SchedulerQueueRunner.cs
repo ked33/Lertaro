@@ -2,19 +2,15 @@ using Lertaro.Core.Indexer.NetworkDrive.Walk;
 
 namespace Lertaro.Core.Indexer.NetworkDrive.Scheduling;
 
-// Debounce-and-run queueing for refreshes -- extracted out of Scheduler (composition, not a partial
-// class) to keep that type's files under the project's line limit. QueueRefreshDrive debounces bursts
-// of requests for the same drive (e.g. several watcher events in a row); StartRefreshDriveIfIdle/
-// RefreshDriveLoop make sure only one refresh runs per drive at a time, re-running immediately if
-// changes arrived while it was busy. Shares Scheduler's own _gate/_debounceCts/_activeCts/
-// _pendingRefreshDrives/_lifetimeCts by reference rather than owning copies, since both types need to
-// observe and mutate the same live bookkeeping under the same lock.
+// Debounces refresh requests and runs one refresh per drive, repeating when changes arrive during a scan.
+// Shares Scheduler's gate, cancellation sources, and pending-drive bookkeeping.
 internal sealed class SchedulerQueueRunner
 {
     private readonly object _gate;
     private readonly Dictionary<string, CancellationTokenSource> _debounceCts;
     private readonly Dictionary<string, CancellationTokenSource> _activeCts;
     private readonly HashSet<string> _pendingRefreshDrives;
+    private readonly HashSet<string> _configuredDrives;
     private readonly CancellationTokenSource _lifetimeCts;
     private readonly Action<string, string, int?, string?> _setStatus;
     private readonly Func<string, FileRecordStore?> _getPreviousStore;
@@ -27,6 +23,7 @@ internal sealed class SchedulerQueueRunner
         Dictionary<string, CancellationTokenSource> debounceCts,
         Dictionary<string, CancellationTokenSource> activeCts,
         HashSet<string> pendingRefreshDrives,
+        HashSet<string> configuredDrives,
         CancellationTokenSource lifetimeCts,
         Action<string, string, int?, string?> setStatus,
         Func<string, FileRecordStore?> getPreviousStore,
@@ -38,6 +35,7 @@ internal sealed class SchedulerQueueRunner
         _debounceCts = debounceCts;
         _activeCts = activeCts;
         _pendingRefreshDrives = pendingRefreshDrives;
+        _configuredDrives = configuredDrives;
         _lifetimeCts = lifetimeCts;
         _setStatus = setStatus;
         _getPreviousStore = getPreviousStore;
@@ -52,7 +50,7 @@ internal sealed class SchedulerQueueRunner
         CancellationTokenSource debounce;
         lock (_gate)
         {
-            if (_lifetimeCts.IsCancellationRequested)
+            if (_lifetimeCts.IsCancellationRequested || !_configuredDrives.Contains(drive))
                 return;
 
             if (_debounceCts.TryGetValue(drive, out oldDebounce))
@@ -104,7 +102,7 @@ internal sealed class SchedulerQueueRunner
         CancellationTokenSource active;
         lock (_gate)
         {
-            if (_lifetimeCts.IsCancellationRequested)
+            if (_lifetimeCts.IsCancellationRequested || !_configuredDrives.Contains(drive))
                 return;
 
             if (_activeCts.ContainsKey(drive))

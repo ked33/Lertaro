@@ -62,8 +62,8 @@ internal sealed class FileDialogNavigationTracker
         lock (_gate)
         {
             _autoAttempt = null;
-            if (_active != null && _active.Hwnd != hwnd) _active.Cancellation.Cancel();
-            if (_pending != null && _pending.Hwnd != hwnd)
+            if (_active != null && _active.Hwnd != hwnd && !CanKeepOwnedRequest(_active)) _active.Cancellation.Cancel();
+            if (_pending != null && _pending.Hwnd != hwnd && !CanKeepOwnedRequest(_pending))
             {
                 _pending.Cancellation.Dispose();
                 _pending = null;
@@ -126,6 +126,14 @@ internal sealed class FileDialogNavigationTracker
             if (applied < _version) Enqueue(hwnd, pid, null, automatic: true);
         }
     }
+
+    // An explicit selection may originate in our owned card. Automatic Quick Switch always requires
+    // the dialog itself to stay in front. Both paths reject a recycled handle.
+    private bool CanKeepOwnedRequest(Request request) => !request.Automatic && request.Path != null
+        && _processId(request.Hwnd) == request.Pid && _canRestoreFocus(request.Hwnd);
+
+    private bool IsNavigationTargetCurrent(Request request) => _isCurrent(request.Hwnd, request.Pid)
+        || (!request.RestoreFocus && CanKeepOwnedRequest(request));
 
     public void RequestNavigation(IntPtr hwnd, string? path = null, bool restoreFocus = false)
     {
@@ -196,14 +204,18 @@ internal sealed class FileDialogNavigationTracker
             if (request.RestoreFocus && !_isCurrent(request.Hwnd, request.Pid))
             {
                 if (_processId(request.Hwnd) != request.Pid
-                    || !_canRestoreFocus(request.Hwnd)) return;
+                    || !_canRestoreFocus(request.Hwnd))
+                {
+                    Logger.Log($"[QuickSwitch] Refused focus restoration for 0x{request.Hwnd:X}: foreground or process changed.", LogLevel.Debug);
+                    return;
+                }
                 var focusAdapter = _resolve(request.Hwnd);
                 token.ThrowIfCancellationRequested();
                 if (focusAdapter == null) { failure = "dialog adapter unavailable while restoring focus"; continue; }
                 if (_processId(request.Hwnd) != request.Pid || !_canRestoreFocus(request.Hwnd)
                     || !focusAdapter.RestoreFocus(request.Hwnd)) return;
             }
-            if (!_isCurrent(request.Hwnd, request.Pid))
+            if (!IsNavigationTargetCurrent(request))
             {
                 // IPC may arrive just before the App finishes hiding its menu.
                 if (attempt < 3 && request.Path != null) continue;
@@ -228,7 +240,7 @@ internal sealed class FileDialogNavigationTracker
             }
             var adapter = _resolve(request.Hwnd);
             token.ThrowIfCancellationRequested();
-            if (!_isCurrent(request.Hwnd, request.Pid)) return;
+            if (!IsNavigationTargetCurrent(request)) return;
             if (adapter == null) { failure = "dialog adapter unavailable"; continue; }
             lock (_gate)
                 if (request.Path == null && version != _version) { failure = "source changed before navigation"; continue; }

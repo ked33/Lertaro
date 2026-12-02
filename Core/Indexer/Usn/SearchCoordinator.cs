@@ -1,3 +1,4 @@
+using Lertaro.PluginSdk.Helpers;
 using Lertaro.Core.IndexV2;
 
 using Lertaro.Core.IndexV2.Search;
@@ -20,7 +21,8 @@ internal static class SearchCoordinator
         Action<SearchResult> onResult,
         CancellationToken token,
         string? directoryFilter,
-        string? fileNameFilter = null)
+        string? fileNameFilter = null,
+        SearchCategoryFilter category = SearchCategoryFilter.All)
     {
         KeyValuePair<string, LiveIndex>[] drives;
         lock (lockObj)
@@ -33,24 +35,17 @@ internal static class SearchCoordinator
 
         if (drives.Length == 1)
         {
-            IndexV2Searcher.SearchStreaming(drives[0].Value, query, limit, onResult, token, directoryFilter, fileNameFilter);
+            SearchDrive(drives[0].Value, onResult);
             return;
         }
 
-        // A bounded limit cuts rows, so the cut has to be by rank across ALL drives: sharing the budget
-        // first-come let whichever drive answered first fill it, and the best row on a slower drive never
-        // arrived. Each drive returns its own best `limit`, and the global best `limit` is among their union.
+        // For bounded queries, collect each drive's best limit rows and rank their union so a fast drive
+        // cannot consume the whole budget. Preserve other drives' results if one fails; cancellation
+        // still ends the query.
         //
-        // ponytail: buffers up to drives * limit rows and gives up streaming for bounded queries (the quick
-        // and inline windows, a few hundred rows). The latency price is on a multi-drive machine: the first
-        // row reaches the window only after the slowest drive's search returns, where the streaming path
-        // below shows each drive's rows as they arrive. The unbounded full window keeps that streaming path,
-        // where nothing is cut and arrival order does not matter.
-        //
-        // One drive's search failing (a plugin alias provider throwing, an index whose compaction just
-        // failed) must not cost the other drives their rows -- here the whole fan-out's rows are still
-        // buffered when the exception surfaces, where the streaming path below has already handed its own
-        // rows over. Cancelling stays fatal: that is how the caller stops a search, not a drive failing.
+        // ponytail: buffering costs drives × limit rows and delays the first result until the slowest
+        // drive returns. Unbounded Full Window queries retain streaming. Incremental top-N merging could
+        // reduce bounded-query latency.
         if (limit < int.MaxValue)
         {
             var buffered = new List<SearchResult>[drives.Length];
@@ -59,7 +54,9 @@ internal static class SearchCoordinator
                 var rows = buffered[i] = new List<SearchResult>();
                 try
                 {
-                    IndexV2Searcher.SearchStreaming(drives[i].Value, query, limit, rows.Add, token, directoryFilter, fileNameFilter);
+                    // SearchDrive skips an unusable index quietly, as the other paths do; anything else it
+                    // throws is logged below.
+                    SearchDrive(drives[i].Value, rows.Add);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -81,7 +78,24 @@ internal static class SearchCoordinator
             // consumer task writing the response -- but the callback is reachable concurrently, which is
             // why SearchStreamPump.CreateResultChannel sets SingleWriter = false. Cross-drive arrival order
             // is not meaningful: consumers merge by the shared RankSortKey.
-            IndexV2Searcher.SearchStreaming(drives[i].Value, query, limit, onResult, token, directoryFilter, fileNameFilter));
+            SearchDrive(drives[i].Value, onResult));
+
+        // An index a failed save left unusable (LiveIndex.Compact) can stay registered until its drive's
+        // recovery replaces it, and one a rebuild just swapped out is disposed. A read of either throws
+        // ObjectDisposedException as it starts; skip that drive, as NetworkIndex.SearchStreaming does. A
+        // swapped-out index may not get as far as a read: Dispose bumps no revision and leaves SearchPages,
+        // so a page cached just before the swap can still replay. An unusable one cannot, since Compact's
+        // failure path bumps the revision.
+        void SearchDrive(LiveIndex live, Action<SearchResult> emit)
+        {
+            try
+            {
+                IndexV2Searcher.SearchStreaming(live, query, limit, emit, token, directoryFilter, fileNameFilter, category);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
     }
 
     private static ParallelOptions ParallelOptionsFor(int driveCount, CancellationToken token) => new()
@@ -111,15 +125,36 @@ internal static class SearchCoordinator
         foreach (var drive in drives)
         {
             token.ThrowIfCancellationRequested();
-            if (IndexV2Searcher.EnumerateDirectory(drive, path, recursive, patterns, limit, onResult, token))
-                return true;
+            try
+            {
+                if (IndexV2Searcher.EnumerateDirectory(drive, path, recursive, patterns, limit, onResult, token))
+                    return true;
+            }
+            catch (ObjectDisposedException)
+            {
+                // Unusable or swapped out, as in SearchStreaming: skipped, so paths on the drives listed after
+                // it still list. A path on that drive ends "not indexed", which the index-only listing clients
+                // show as empty; a swapped-out index's replacement is not consulted.
+            }
         }
         return false;
     }
 
-    // IndexV2 has no cross-search rank/candidate cache yet (a known follow-up, not a correctness gap
-    // -- see the IndexV2 migration notes); kept as a no-op call site so callers don't need to know that.
+    // Per-drive query page caches live on each LiveIndex; the idle/activity release paths clear them
+    // through UsnIndexer.ClearCaches. This no-arg hook remains for callers that only hold the
+    // coordinator -- there is no cross-drive cache here to clear.
     public static void ClearCaches()
     {
+    }
+
+    public static void ClearCaches(Dictionary<string, LiveIndex> recordIndexes, object lockObj)
+    {
+        LiveIndex[] drives;
+        lock (lockObj)
+        {
+            drives = recordIndexes.Values.ToArray();
+        }
+        foreach (var drive in drives)
+            drive.SearchPages.Clear();
     }
 }

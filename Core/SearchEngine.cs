@@ -1,3 +1,4 @@
+using Lertaro.PluginSdk.Helpers;
 using Lertaro.Core.Indexer.Usn;
 
 using Lertaro.Core.DriveMonitoring;
@@ -17,6 +18,9 @@ public class SearchEngine : IDisposable
     private readonly ManualResetEventSlim _initializationReady = new(initialState: true);
     private MachineSettings _machineSettings = MachineSettings.Load();
     private readonly SearchEngineDriveMaintenance _drives;
+    // The running startup, or the last one. Its RequestRebuild holds a request until that startup completes
+    // and passes it straight on afterwards. Set under _startLock, before _isRebuilding goes true.
+    private volatile SearchEngineInitializer? _initializer;
 
     // Search cancellation: one slot per directory filter (see SearchCancellationRegistry), replacing the
     // previous pair of process-wide "latest wins" slots.
@@ -36,13 +40,18 @@ public class SearchEngine : IDisposable
             () => _machineSettings,
             () => _cts?.Token ?? CancellationToken.None,
             () => _isRebuilding,
-            TryReleaseRuntimeAfterActivity);
+            TryReleaseRuntimeAfterActivity,
+            TimeProvider.System,
+            work => Task.Run(work));
         // The device-removal path arms per-drive waiters, but that path needs a removal event at all: a
         // surprise unplug or a monitor that gave up earlier leaves no waiter behind. A volume arrival is
         // the one signal that reaches the engine regardless, so refresh the drive table on it as well --
         // the same refresh the periodic status poll performs, just immediately.
         VolumeArrivalMonitor.EnsureStarted();
         VolumeArrivalMonitor.Arrived += OnVolumeArrived;
+        // A FAT32/exFAT drive's delta reaching the compaction threshold with nobody searching -- see
+        // UsnIndexerExtensions.PublishFolderChange.
+        _indexer.DeltaCompactionDue = () => _idleTrim.RecordActivity(Environment.TickCount64);
         _idleTimer = new Timer(OnIdleTimerTick, null, IdleTrimAfterMs, IdleTrimAfterMs);
     }
 
@@ -80,7 +89,7 @@ public class SearchEngine : IDisposable
             var now = Environment.TickCount64;
             var trim = _idleTrim.ShouldTrim(now);
             var compacted = _idleTrim.ShouldCompact(now)
-                ? _indexer.CompactIdleDeltas(IndexCacheDir, _cts?.Token ?? CancellationToken.None) : 0;
+                ? _indexer.CompactIdleDeltas(IndexCacheDir, RequestRebuildOutsideStartup, _cts?.Token ?? CancellationToken.None) : 0;
             if ((!trim && compacted == 0) || Volatile.Read(ref _disposed) != 0
                 || _idleTrim.HasSearchInFlight || _isRebuilding)
                 return;
@@ -98,6 +107,16 @@ public class SearchEngine : IDisposable
         {
             Volatile.Write(ref _idleMaintenanceRunning, 0);
         }
+    }
+
+    // A plain rebuild request raised outside the startup's own work (the idle compactor's). While a startup
+    // runs, the engine refuses every rebuild request (SearchEngineDriveMaintenance.TryBeginRebuild), so it goes
+    // through that startup's deferral. Select it under the same lock that publishes a new initializer,
+    // so a journal recovery cannot reach a completed initializer just as a new startup begins.
+    private void RequestRebuildOutsideStartup(string drive)
+    {
+        lock (_startLock)
+            (_initializer?.RequestRebuild ?? _drives.QueueDriveRebuild)(drive);
     }
 
     public Dictionary<string, FileMetadataEntry> GetFileMetadataBatch(IReadOnlyList<string> paths) => _indexer.GetFileMetadataBatch(paths);
@@ -164,7 +183,8 @@ public class SearchEngine : IDisposable
         string? directoryFilter,
         Action<SearchResult> onResult,
         CancellationToken requestToken = default,
-        string? fileNameFilter = null)
+        string? fileNameFilter = null,
+        SearchCategoryFilter category = SearchCategoryFilter.All)
     {
         // Marked in flight for the duration, and stamped again on the way out: this method blocks until
         // the whole search is done, so a query taking longer than the idle window would otherwise look
@@ -172,7 +192,7 @@ public class SearchEngine : IDisposable
         _idleTrim.SearchStarted(Environment.TickCount64);
         try
         {
-            return SearchStreamingCore(query, fileLimit, appLimit, directoryFilter, onResult, requestToken, fileNameFilter);
+            return SearchStreamingCore(query, fileLimit, appLimit, directoryFilter, onResult, requestToken, fileNameFilter, category);
         }
         finally
         {
@@ -187,7 +207,8 @@ public class SearchEngine : IDisposable
         string? directoryFilter,
         Action<SearchResult> onResult,
         CancellationToken requestToken,
-        string? fileNameFilter)
+        string? fileNameFilter,
+        SearchCategoryFilter category)
     {
         if (string.IsNullOrWhiteSpace(query) && SearchContext.FileTypeFilter == null)
             return true;
@@ -196,23 +217,10 @@ public class SearchEngine : IDisposable
         // per folder concurrently, and a single shared slot made those cancel each other.
         var searchCts = _searchCancellations.Begin(directoryFilter);
 
-        // Deliberately no "is the index ready" check. There used to be one, on the single GLOBAL status
-        // field, and it skipped the search outright for anything other than "ready" -- so rebuilding one
-        // drive stopped every OTHER drive from being searched too, along with network and WSL sources
-        // that have nothing to do with the local index at all. It reported success while doing it, so
-        // the caller could not tell "no matches" from "never looked".
-        //
-        // Nothing was unavailable. A per-drive rebuild passes clearExisting: false
-        // (SearchEngineDriveMaintenance.ForceRebuildDrive), and that flag is the only thing that clears
-        // _recordIndexes -- so every drive's existing LiveIndex, including the one being rebuilt, stays
-        // mapped and searchable for the whole scan, and the replacement is swapped in at the end. The
-        // complete previous index was sitting right there the entire time.
-        //
-        // So the search simply runs over whatever indexes are currently loaded. SearchCoordinator fans
-        // out across exactly those and no others, which degrades in the right direction on its own: a
-        // drive is missing from the results only while it genuinely has no index -- the brief window
-        // inside OnDriveCompleted where the old one is dropped before the new one is mapped, or a
-        // from-scratch first build (clearExisting: true), which really does have nothing to offer yet.
+        // Search all currently loaded indexes during rebuilds. A per-drive rebuild keeps its old
+        // LiveIndex until replacement, and unrelated local/network/WSL indexes remain usable. A global
+        // readiness check would hide those results. Only an initial build or the brief index-swap
+        // interval lacks that drive's index.
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(searchCts.Token, requestToken);
         var searchToken = linkedCts.Token;
 
@@ -222,7 +230,7 @@ public class SearchEngine : IDisposable
             {
                 searchToken.ThrowIfCancellationRequested();
                 onResult(result);
-            }, searchToken, directoryFilter, fileNameFilter);
+            }, searchToken, directoryFilter, fileNameFilter, category);
 
             return true;
         }
@@ -256,9 +264,14 @@ public class SearchEngine : IDisposable
 
     public void InitializeOrLoadIndex(bool forceRebuild = false)
     {
+        SearchEngineInitializer initializer;
         lock (_startLock)
         {
             if (_isRebuilding) return;
+            initializer = new SearchEngineInitializer(_indexer, IndexCacheDir, _drives.QueueDriveRebuild,
+                drive => _drives.CancelDriveRebuild(drive, removalRequested: true),
+                drive => _drives.QueueDriveRebuildAfterRemoval(drive));
+            _initializer = initializer;
             _isRebuilding = true;
             _initializationReady.Reset();
         }
@@ -278,9 +291,6 @@ public class SearchEngine : IDisposable
             _indexer.DisposeAllDriveMonitors();
             _cts = new CancellationTokenSource();
 
-            var initializer = new SearchEngineInitializer(_indexer, IndexCacheDir, _drives.QueueDriveRebuild,
-                drive => _drives.CancelDriveRebuild(drive),
-                drive => _drives.QueueDriveRebuildAfterRemoval(drive));
             initializer.Run(forceRebuild, _cts, isRebuilding =>
             {
                 lock (_startLock)
@@ -292,7 +302,7 @@ public class SearchEngine : IDisposable
                     _initializationReady.Set();
                     TryReleaseRuntimeAfterActivity();
                 }
-            });
+            }, _machineSettings);
         });
     }
 

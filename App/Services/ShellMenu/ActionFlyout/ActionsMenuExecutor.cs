@@ -7,9 +7,7 @@ using Lertaro.App.Services.AppWindow;
 using Lertaro.App.Services.Plugin;
 namespace Lertaro.App.Services.ShellMenu.ActionFlyout;
 
-// Owns dispatching the currently-selected actions-list row to whichever handler owns it (a plugin's
-// direct delegate, a registered PluginManager action, a submenu, or a dynamic action provider) --
-// split out of ShellMenuPresenter purely to keep that file under the file-length limit.
+// Dispatches the selected action to its delegate, registered plugin action, submenu, or dynamic provider.
 internal sealed class ActionsMenuExecutor
 {
     private readonly ISearchWindow _view;
@@ -42,8 +40,19 @@ internal sealed class ActionsMenuExecutor
             RecordQuickSearchKeyword();
             if (!item.KeepWindowVisible)
             {
-                _view.HideWindow();
-                item.OnExecute();
+                // Leaving actions mode is not optional here: hiding parks the window instead of destroying
+                // it, and the inline card's keyboard router reads IsInActionsMode before the path that
+                // summons it, so a flag left set sends every later first character into the parked card's
+                // own text box and the card stops opening by itself for the rest of the session.
+                _view.HideWindowAfterExecution();
+                try
+                {
+                    item.OnExecute();
+                }
+                finally
+                {
+                    _exitActionsMode();
+                }
                 return;
             }
 
@@ -96,7 +105,7 @@ internal sealed class ActionsMenuExecutor
                 {
                     if (!_view.GetType().Name.Equals("SearchWindow", StringComparison.Ordinal))
                     {
-                        _view.HideWindow();
+                        _view.HideWindowAfterExecution();
                     }
                 }
             }
@@ -124,7 +133,7 @@ internal sealed class ActionsMenuExecutor
                 PluginPerformanceMonitor.Measure(provider, () => provider.ExecuteCommand(activeResults, item.CommandId, hwnd));
                 if (!_view.GetType().Name.Equals("SearchWindow", StringComparison.Ordinal))
                 {
-                    _view.HideWindow();
+                    _view.HideWindowAfterExecution();
                 }
             }
 

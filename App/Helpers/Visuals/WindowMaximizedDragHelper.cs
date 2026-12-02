@@ -6,9 +6,7 @@ using System.Windows.Media;
 namespace Lertaro.App.Helpers.Visuals;
 
 /// <summary>
-/// Helper providing drag-restore behavior for custom window chromes,
-/// allowing maximized windows to be un-maximized and repositioned seamlessly while dragging.
-/// ponytail: Extracted to decouple window drag restoration logic across custom chrome windows and maintain line limits.
+/// Restores a maximized custom-chrome window and repositions it during the same drag.
 /// </summary>
 public static class WindowMaximizedDragHelper
 {
@@ -23,7 +21,7 @@ public static class WindowMaximizedDragHelper
     private static extern bool GetCursorPos(out POINT lpPoint);
 
     /// <summary>
-    /// Drag-moves the specified window when restored, or restores and seamlessly drags it when maximized.
+    /// Drag-moves the window when restored; when maximized, restores it first and drags it from there.
     /// </summary>
     public static void DragMoveOrRestore(Window window, MouseButtonEventArgs e)
     {

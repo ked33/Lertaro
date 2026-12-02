@@ -177,13 +177,14 @@ internal sealed class NetworkIndex : IDisposable
         _live.Compact(path, stamp, force: true);
     }
 
-    public void SearchStreaming(ParsedSearchQuery parsed, string rawQuery, string? directoryFilterLower, int limit, Action<SearchResult> onResult, CancellationToken token, string? fileNameFilter = null)
+    public void SearchStreaming(ParsedSearchQuery parsed, string rawQuery, string? directoryFilterLower, int limit, Action<SearchResult> onResult, CancellationToken token, string? fileNameFilter = null,
+        PluginSdk.Helpers.SearchCategoryFilter category = PluginSdk.Helpers.SearchCategoryFilter.All)
     {
         if (_live == null)
             return;
         try
         {
-            IndexV2Searcher.SearchStreaming(_live, rawQuery, limit, onResult, token, directoryFilterLower, fileNameFilter);
+            IndexV2Searcher.SearchStreaming(_live, rawQuery, limit, onResult, token, directoryFilterLower, fileNameFilter, category);
         }
         catch (ObjectDisposedException)
         {
@@ -249,8 +250,8 @@ internal sealed class NetworkIndex : IDisposable
         }
     }
 
-    public bool ApplyCreatedOrChanged(string root, string path, ExclusionRuleSet? exclusionRules = null)
-        => ApplyToLive(delta => DeltaPathApplier.ApplyCreatedOrChanged(delta, RootId, root, path, exclusionRules));
+    public bool ApplyCreatedOrChanged(string root, string path, ExclusionRuleSet? exclusionRules = null, bool includeChildren = true, ICollection<string>? unreadable = null)
+        => ApplyToLive(delta => DeltaPathApplier.ApplyCreatedOrChanged(delta, RootId, root, path, exclusionRules, includeChildren, unreadable));
 
     public bool ApplyDeleted(string path)
         => ApplyToLive(delta => DeltaPathApplier.ApplyDeleted(delta, path));

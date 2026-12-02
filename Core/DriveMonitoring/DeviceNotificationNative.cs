@@ -13,10 +13,10 @@ internal static class DeviceNotificationNative
     internal const int DeviceRemoveComplete = 5;
     internal const int DeviceCustomEvent = 6;
 
-    // Device interface notifications are not DBT_* codes, they reuse the device broadcast event
-    // numbers (CM_NOTIFY_ACTION): arrival 0x8000, removal complete 0x8004.
-    internal const int DeviceInterfaceArrival = 0x8000;
-    internal const int DeviceInterfaceRemoveComplete = 0x8004;
+    // CM_NOTIFY_ACTION uses a separate enum from the DBT_* broadcast values. The Windows SDK defines
+    // interface arrival/removal as 0 and 1; using 0x8000/0x8004 silently ignored every volume arrival.
+    internal const int DeviceInterfaceArrival = 0;
+    internal const int DeviceInterfaceRemoveComplete = 1;
 
     // The volume device interface. It belongs to the volume device, so it arrives and is removed with
     // the mounted volume itself and the filesystem driver (NTFS, exFAT, ...) plays no part in it.
@@ -24,6 +24,7 @@ internal static class DeviceNotificationNative
 
     internal static readonly Guid VolumeLockEvent = new("50708874-c9af-11d1-8fef-00a0c9a06d32");
     internal static readonly Guid VolumeLockFailedEvent = new("ae2eed10-0ba8-11d2-8ffb-00a0c9a06d32");
+    internal static readonly Guid VolumeUnlockEvent = new("9a8c3d68-d0cb-11d1-8fef-00a0c9a06d32");
     internal static readonly Guid VolumeDismountEvent = new("d16a55e8-1059-11d2-8ffd-00a0c9a06d32");
     internal static readonly Guid VolumeDismountFailedEvent = new("e3c5b178-105d-11d2-8ffd-00a0c9a06d32");
 

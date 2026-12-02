@@ -74,6 +74,19 @@ internal sealed class ModifierDoubleTapDetector
         return true;
     }
 
+    internal void Reset()
+    {
+        _pressedKeys.Clear();
+        ResetOnOtherInput();
+    }
+
+    // The secure desktop can hide a release. Drop the interrupted sequence before accepting a new press.
+    internal void Synchronize(Func<int, bool> isKeyDown)
+    {
+        if (_pressedKeys.Count > 0 && _pressedKeys.RemoveWhere(key => !isKeyDown(key)) != 0)
+            ResetOnOtherInput();
+    }
+
     internal void ResetOnOtherInput()
     {
         _sequenceKey = 0;

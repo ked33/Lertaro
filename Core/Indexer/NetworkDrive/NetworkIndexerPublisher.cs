@@ -1,12 +1,8 @@
 using Lertaro.Core.Indexer.NetworkDrive.Walk;
 namespace Lertaro.Core.Indexer.NetworkDrive;
 
-// Status/index publishing for NetworkIndexer -- extracted into its own class (composition, not a
-// partial class) to keep NetworkIndexer.cs under the project's line limit. Shares NetworkIndexer's own
-// _gate/_statuses/_indexes dictionaries by reference rather than owning copies, since both types need
-// to observe the same live state.
-// Partial: the change-tracking half (StoreStatus/RecordChange) lives in
-// NetworkIndexerPublisherChangeTracking.cs, to keep this file under the project's line limit.
+// Publishes NetworkIndexer status and indexes using its shared gate and dictionaries.
+// NetworkIndexerPublisherChangeTracking handles StoreStatus, RecordChange, and incremental notifications.
 internal sealed partial class NetworkIndexerPublisher
 {
     private readonly object _gate;
@@ -58,11 +54,22 @@ internal sealed partial class NetworkIndexerPublisher
     }
 
     // Whatever's currently loaded for this drive (a completed index, or an interrupted checkpoint) becomes
-    // TreeBuilder's diff baseline for the refresh about to run -- see TreeDiffBaseline.
+    // TreeBuilder's diff baseline for the refresh about to run -- see TreeDiffBaseline. An index a failed
+    // persist left unusable (LiveIndex.Compact could not reopen any snapshot) is no baseline: the refresh
+    // queued to recover it walks in full instead of failing on it.
     public FileRecordStore? GetPreviousStore(string drive)
     {
         lock (_gate)
-            return _indexes.TryGetValue(drive, out var index) ? index.ToStore() : null;
+        {
+            try
+            {
+                return _indexes.TryGetValue(drive, out var index) ? index.ToStore() : null;
+            }
+            catch (ObjectDisposedException)
+            {
+                return null;
+            }
+        }
     }
 
     public void OnRefreshFinished(string drive, NetworkIndex index)

@@ -1,5 +1,6 @@
 using Lertaro.Core.Hook;
 using Lertaro.Core.Hook.InlineSearch;
+using Lertaro.PluginSdk.Abstractions.Plugins.WindowAdapters;
 
 namespace Lertaro.Core.Tests.Hook.InlineSearch;
 
@@ -66,8 +67,11 @@ public sealed class GlobalHotkeyDetectorTests
     }
 
     private static (bool ToggleWindow, bool QuickSwitch) Feed(GlobalHotkeyDetector detector, int vk, uint time, bool down,
-        bool injected = false, bool allowed = true, bool allowSwitch = true, Func<int, bool>? held = null) =>
-        detector.ProcessModifierTaps(vk, time, down, injected, allowed, allowSwitch, (IntPtr)1, held ?? (_ => false));
+        bool injected = false, bool allowed = true, bool allowSwitch = true, Func<int, bool>? held = null)
+    {
+        if (held != null) detector.SynchronizeModifierState(vk, key => held(key) || (!down && key == vk));
+        return detector.ProcessModifierTaps(vk, time, down, injected, allowed, allowSwitch, (IntPtr)1);
+    }
 
     [TestMethod]
     [DataRow("Ctrl", 0xA2)]
@@ -130,7 +134,13 @@ public sealed class GlobalHotkeyDetectorTests
     [DataRow(0x5B, 0x5B)]
     public void AsyncState_IgnoresCurrentModifierAndItsGenericAlias(int side, int generic)
     {
-        Assert.IsFalse(GlobalHotkeyDetector.HasOtherInputDown(side, vk => vk == side || vk == generic));
+        var hotkey = side switch { 0xA0 => "Shift", 0xA4 => "Alt", 0x5B => "Win", _ => "Ctrl" };
+        var detector = CreateTapDetector(hotkey);
+        detector.SynchronizeModifierState(side, vk => vk == side || vk == generic);
+        Feed(detector, side, 1000, true);
+        Feed(detector, side, 1040, false);
+        Feed(detector, side, 1200, true);
+        Assert.IsTrue(Feed(detector, side, 1240, false).ToggleWindow);
     }
 
     [TestMethod]
@@ -199,8 +209,10 @@ public sealed class GlobalHotkeyDetectorTests
     public void OrdinaryKeys_DoNotPollAllAsyncKeyStates()
     {
         var detector = CreateTapDetector();
-        Assert.AreEqual((false, false), Feed(detector, 0x41, 1000, true,
-            held: _ => throw new InvalidOperationException("Only modifier edges should be sampled.")));
+        var sampledLetter = false;
+        detector.SynchronizeModifierState(0x41, key => { sampledLetter |= key == 0x42; return false; });
+        Assert.IsFalse(sampledLetter);
+        Assert.AreEqual((false, false), Feed(detector, 0x41, 1000, true));
     }
 
     // The chord predicates the inline window's Alt+Space suppression consults: they must answer for a
@@ -243,5 +255,61 @@ public sealed class GlobalHotkeyDetectorTests
         detector.OnKeyDown(0xA2);
         Assert.IsTrue(detector.IsQuickPanelComboDown(0x71));
         Assert.IsFalse(detector.IsQuickPanelComboDown(0x20));
+    }
+
+    [TestMethod]
+    [DataRow("toggle")]
+    [DataRow("panel")]
+    [DataRow("navigation")]
+    [DataRow("switch")]
+    public void ConfiguredHighFunctionChord_CancelsPendingDoubleTaps(string action)
+    {
+        var settings = new UserSettings();
+        settings.Hotkeys.ToggleWindowHotkey = action == "toggle" ? "Ctrl+F13" : "Ctrl";
+        settings.Hotkeys.QuickSwitchHotkey = action == "switch" ? "Ctrl+F13" : "Ctrl";
+        settings.Hotkeys.QuickPanelHotkey = "Ctrl+F13";
+        settings.Hotkeys.QuickNavigationHotkey = "Ctrl+F13";
+        using var tracker = new ExplorerTracker { IsActiveWindowDialog = true, ActiveAdapter = new DialogAdapter() };
+        tracker.UpdatePath(@"D:\Work", false, isDialog: false);
+        var detector = new GlobalHotkeyDetector(settings, tracker, _ => { });
+
+        bool Control(uint time, bool isUp)
+        {
+            if (isUp) detector.OnKeyUp(0xA2);
+            else detector.OnKeyDown(0xA2);
+            var taps = Feed(detector, 0xA2, time, down: !isUp);
+            return taps.ToggleWindow || taps.QuickSwitch;
+        }
+
+        Assert.IsFalse(Control(1000, isUp: false));
+        Assert.IsFalse(Control(1010, isUp: true));
+        Assert.IsFalse(Control(1150, isUp: false));
+        detector.OnKeyDown(0x7C);
+        var consume = false;
+        var matched = action switch
+        {
+            "toggle" => detector.CheckToggleWindowHotkey(0x7C, 1152, out consume, null),
+            "panel" => detector.CheckQuickPanelHotkey(0x7C, out consume),
+            "navigation" => detector.CheckQuickNavigationHotkey(0x7C, out consume),
+            _ => detector.CheckAndHandleQuickSwitch(0x7C, 1152, out consume)
+        };
+        Assert.IsTrue(matched);
+        Assert.IsTrue(consume);
+        detector.OnKeyUp(0x7C);
+
+        Assert.IsFalse(Control(1160, isUp: true), "The recognized chord must cancel the second tap.");
+        Assert.IsFalse(Control(1300, isUp: false));
+        Assert.IsFalse(Control(1310, isUp: true), "The cancelled chord must not prime a new pair.");
+        Assert.IsFalse(Control(1450, isUp: false));
+        Assert.IsTrue(Control(1460, isUp: true), "A fresh double tap must still work.");
+    }
+
+    private sealed class DialogAdapter : IFileDialogAdapter
+    {
+        public bool CanHandle(IntPtr hwnd, string className, string processName) => true;
+        public string? GetCurrentPath(IntPtr hwnd) => null;
+        public bool GetDockBounds(IntPtr hwnd, out AdapterRect rect) { rect = default; return false; }
+        public bool RestoreFocus(IntPtr hwnd) => true;
+        public bool NavigateTo(IntPtr hwnd, string targetPath) => true;
     }
 }

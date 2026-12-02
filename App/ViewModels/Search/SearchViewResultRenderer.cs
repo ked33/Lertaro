@@ -1,10 +1,9 @@
 using Lertaro.App.Helpers;
+using Lertaro.Core;
 
 namespace Lertaro.App.ViewModels.Search;
 
-// Split out solely to keep SearchViewModel under the repository's per-file line limit. This class
-// owns only the final collection reconciliation and its related notifications; query orchestration
-// remains in SearchViewModel.
+// Reconciles the full window's result collection and raises related notifications.
 internal sealed class SearchViewResultRenderer
 {
     private readonly ObservableRangeCollection<AppSearchResult> _filteredResults;
@@ -29,6 +28,7 @@ internal sealed class SearchViewResultRenderer
 
     public void Render(List<AppSearchResult> finalResults)
     {
+        var perfStart = SearchPerf.Start();
         // Reconcile row-by-row so streaming paints recycle existing containers instead of resetting
         // the entire list. The unchanged-prefix promise applies only when the result list is the
         // original accumulator list and no sort or filter created a different list object.
@@ -37,8 +37,18 @@ internal sealed class SearchViewResultRenderer
         // Same reason as the streaming path's own call: ItemsEqual keeps a row whose content matches, so
         // the kept instance still holds the previous query and has to be told this one for its highlight
         // to follow along (see SearchResultsReconciler.SyncMutableDisplayState).
-        SearchResultsReconciler.SyncMutableDisplayState(_filteredResults, finalResults);
+        SearchResultsReconciler.SyncMutableDisplayState(_filteredResults, finalResults, unchangedPrefix);
         _setResultCount(finalResults.Count);
         _refreshHints();
+
+        // How long the window needs after this paint to go idle: layout, the grid's own handling of the
+        // collection change, and realization of whatever rows it decides to build. That work is not
+        // inside the stopwatch above and is the one part of the path no in-process timer can attribute.
+        if (SearchPerf.Enabled && System.Windows.Application.Current?.Dispatcher is { } dispatcher)
+        {
+            var rows = finalResults.Count;
+            dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,
+                new Action(() => SearchPerf.Log($"[ui.settled] rows={rows} +{SearchPerf.Ms(perfStart):F0}ms")));
+        }
     }
 }

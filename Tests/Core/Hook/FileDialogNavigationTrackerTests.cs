@@ -40,6 +40,18 @@ public sealed class FileDialogNavigationTrackerTests
     [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr hwnd);
 
     [TestMethod]
+    public async Task ExplicitSelectionFromOwnedCardIsDeliveredToItsDialog()
+    {
+        var targets = new List<string>();
+        var adapter = new Adapter { Navigate = (path, _) => { targets.Add(path); return true; } };
+        var tracker = new FileDialogNavigationTracker(_ => 1, (_, _) => false, _ => adapter,
+            _ => null, retryMs: 1, canRestoreFocus: hwnd => hwnd == Dialog);
+        tracker.RequestNavigation(Dialog, @"C:\picked.txt");
+        await tracker.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+        CollectionAssert.AreEqual(new[] { @"C:\picked.txt" }, targets);
+    }
+
+    [TestMethod]
     public async Task NewExplorerRetriesEmptySamplesWithoutUsingPreviousFolder()
     {
         var targets = new List<string>();

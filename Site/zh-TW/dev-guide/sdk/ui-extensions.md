@@ -6,7 +6,7 @@
 
 ## 1. 側邊欄篩選提供者 `ISidebarFilterProvider`
 
-將自訂篩選分類插入搜尋視窗的左側側邊欄：
+將自訂篩選分類插入搜尋視窗的左側側邊欄。這些列同時就是快速視窗搜尋框下方的類型篩選欄上顯示的那一排，一列餵兩個介面：
 
 ```csharp
 namespace Lertaro.PluginSdk.Abstractions.Plugins;
@@ -44,6 +44,11 @@ public class SidebarFilterItem
     // 結果必須滿足、此項目才算命中的述詞。預設為「什麼都不命中」，
     // 因此從未設定它的項目會顯示，卻永遠無法選取任何東西。
     public Func<ISearchResult, bool> MatchPredicate { get; set; } = _ => false;
+
+    // 此項目所代表的條目類型（若有的話）。設定後，搜尋會把索引遍歷直接收窄到該類型，
+    // 而不只是篩選引擎已排序、已截斷的那一頁；留 null（預設值）表示沒有任何分類能表達它
+    // ——例如大小範圍、自訂萬用字元規則——此時該項目只依上面的述詞篩選結果。
+    public SearchCategoryFilter? Category { get; set; }
 }
 ```
 
@@ -148,7 +153,7 @@ public interface IFilePreviewProvider : IPluginComponent
 
 #### 預覽生命週期與複用契約
 
-當你的**提供者**實作下面第一個選填契約，或你所返回的 `UIElement` 實作第二個契約時，宿主會最佳化預覽的生命週期：
+你的**提供者**實作下面第一個選填契約，或你所返回的 `UIElement` 實作第二個契約，宿主會最佳化預覽的生命週期：
 
 - **`IPreviewSessionAware`** — 宿主把轉型套用在**提供者**身上，而不是它回傳的那個控制項：`void EndPreviewSession();`。提供者擁有一個真正的外部視窗（`HwndHost`、原生 `IPreviewHandler` 及其 `prevhost` 代理常駐程序），而不只是程序內的控制項，因此當它的擁有視窗關閉時便會被告知結束工作階段；而就程序內轉譯的提供者而言——只在預覽面板隱藏或整個預覽工作階段結束時才通知。若沒有這個契約，宿主的視窗會滯留卻沒有任何東西指向它。
 - **`IReusablePreview`** — 宿主把轉型套用在返回的那個元件上：`bool TrySetTarget(string path, bool isDir);`。當使用者用方向鍵在相似檔案間移動時，宿主會要求同一個控制項重新鎖定目標，而不是銷毀並重建它，這正是消除閃爍的方法。當新目標不適合此執行個體時返回 `false`，宿主便退回建立一個全新的預覽。

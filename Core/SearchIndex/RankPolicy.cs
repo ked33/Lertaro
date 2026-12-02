@@ -42,7 +42,11 @@ public readonly record struct RankSignals(
     bool TypeRankApplies = true,
     // False when the caller knows nothing outranks the file bucket in the user's result-type order: an
     // exact-named directory then keeps its ExactIdentity (see RankPolicy.GradeForRanking).
-    bool DemoteDirectoryIdentity = true);
+    bool DemoteDirectoryIdentity = true,
+    // True for a file row (not a directory) that sits in the file bucket while another type outranks Files:
+    // its exact name is then capped like a directory's (see RankPolicy.GradeForRanking). Off by default, so
+    // only the quick window, which owns a type order, ever sets it.
+    bool DemoteFileIdentity = false);
 
 public readonly record struct RankKey(
     byte AlwaysTop,
@@ -64,9 +68,10 @@ public readonly record struct RankKey(
     bool TypeRankApplies = true)
 {
     public RankTail Tail => new(IsDir, Name, NormalizedPath, Drive, EngineTie);
-    // The configured result-type order is a final tie-break, not a group: section, grade, priority,
-    // history band and match quality all run first. It only compares the three built-in buckets
-    // (Applications, System settings, Files); an unlisted provider's rank is neutral.
+    // The configured result-type order is a late tie-break, not a group: section, grade, priority,
+    // history band and the match placement (contiguity, shape, start) all run first; only coverage and
+    // match tier come after it. It only compares the four built-in buckets
+    // (Applications, System settings, Files, Folders); every other row shares one rank behind them.
     public int EffectiveTypeRank => TypeRank;
 }
 
@@ -188,18 +193,16 @@ public static class RankPolicy
             s.TypeRankApplies);
     }
 
-    // Directories are containers, not identities: an exact folder name is a strong direct match but never
-    // an ExactIdentity -- as long as the user ranks the file bucket behind another type, so that the
-    // configured type order (Applications before Files) can put an app ahead of an unrelated folder with the
-    // same leading word. Once Files is the top of that order the cap has nothing left to protect, and
-    // demoting would instead strip the strongest evidence from the bucket the user ranked first: a settings
-    // row that only matched through a keyword would outrank every exact-named folder while the file bucket
-    // still led the order. Callers turn the cap off for exactly that case (RankContext.DemoteDirectoryIdentity).
+    // Quick Search caps exact file/folder names at DirectStrong when another non-file type leads
+    // that bucket. This lets the configured type order resolve equal placements (NVIDIA app versus
+    // nvidia.ico). A later match still loses on placement unless priority or history decides first.
+    // Callers control the two caps independently; shortcuts using the application rank keep identity.
     private static MatchEvidenceGrade GradeForRanking(in RankSignals s, in MatchEvidence evidence)
     {
         var strong = !s.IsHistoryOnly && s.Match.IsStrong;
         var grade = MatchEvidence.ResolveGrade(evidence, s.Match, s.IsHistoryOnly, strong);
-        return s.IsDir && s.DemoteDirectoryIdentity && grade == MatchEvidenceGrade.ExactIdentity
+        var capped = s.IsDir ? s.DemoteDirectoryIdentity : s.DemoteFileIdentity;
+        return capped && grade == MatchEvidenceGrade.ExactIdentity
             ? MatchEvidenceGrade.DirectStrong
             : grade;
     }
@@ -325,6 +328,55 @@ public static class RankPolicy
     }
 
     public static int DriveRank(string? drive) => string.IsNullOrEmpty(drive) ? 0 : char.ToUpperInvariant(drive[0]);
+
+    // The full-window ordering up to (and including) the packed quality key, as one integer: section,
+    // then the fields THAT SECTION compares, then the quality key -- exactly the sequence
+    // RankedSearchResultComparer's slow path runs before the history tie. Because two rows in different
+    // sections never compare past the section bits, the section-specific slots may differ per section;
+    // a slot a section does not compare is left zero for all of its rows and therefore has no effect.
+    //
+    // History tie is deliberately absent: it is an unbounded score, and the slow path still handles every
+    // pair where it is non-zero.
+    //
+    //   bits 45-44  section
+    //   bit  43     not alwaysTop        (Pinned)
+    //   bit  42     not favoritePin      (Pinned)
+    //   bits 41-39  grade
+    //   bit  38     not favorite         (Boosted/HistoryTail)
+    //   bits 37-36  priority order
+    //   bits 35-34  not history tier
+    //   bits 33-2   packed quality key
+    public static ulong OrderKey(
+        RankSection section,
+        bool alwaysTop,
+        bool favoritePin,
+        MatchEvidenceGrade grade,
+        bool isFavorite,
+        IndexRuleEffect priority,
+        HistoryTier tier,
+        ulong rankSortKey)
+    {
+        var quality = rankSortKey == 0 ? uint.MaxValue : (uint)(rankSortKey >> 32);
+        var key = (ulong)(byte)section << 44;
+        switch (section)
+        {
+            case RankSection.Pinned:
+                key |= (alwaysTop ? 0UL : 1UL) << 43;
+                key |= (favoritePin ? 0UL : 1UL) << 42;
+                key |= (ulong)PriorityOrder(priority) << 36;
+                break;
+            case RankSection.Low:
+                break;
+            default:
+                key |= (isFavorite ? 0UL : 1UL) << 38;
+                key |= (ulong)PriorityOrder(priority) << 36;
+                break;
+        }
+
+        key |= (ulong)(int)grade << 39;
+        key |= (ulong)(3 - ((int)tier & 3)) << 34;
+        return key | ((ulong)quality << 2);
+    }
 }
 
 public readonly record struct RankTail(bool IsDir, string Name, string NormalizedPath, int Drive, ulong EngineTie);
@@ -360,10 +412,7 @@ public sealed class RankKeyComparer : IComparer<RankKey>
                 c = y.HistoryTie.CompareTo(x.HistoryTie);
                 if (c != 0)
                     return c;
-                c = MatchRank.CompareQuality(x.Match, y.Match);
-                if (c != 0)
-                    return c;
-                c = CompareTypeRank(x, y);
+                c = CompareQualityThenType(x, y);
                 return c != 0 ? c : RankPolicy.CompareCommonTail(x.Tail, y.Tail);
 
             case RankSection.Low:
@@ -376,10 +425,7 @@ public sealed class RankKeyComparer : IComparer<RankKey>
                 c = y.HistoryTie.CompareTo(x.HistoryTie);
                 if (c != 0)
                     return c;
-                c = MatchRank.CompareQuality(x.Match, y.Match);
-                if (c != 0)
-                    return c;
-                c = CompareTypeRank(x, y);
+                c = CompareQualityThenType(x, y);
                 return c != 0 ? c : RankPolicy.CompareCommonTail(x.Tail, y.Tail);
 
             case RankSection.HistoryTail:
@@ -407,16 +453,29 @@ public sealed class RankKeyComparer : IComparer<RankKey>
                 c = y.HistoryTie.CompareTo(x.HistoryTie);
                 if (c != 0)
                     return c;
-                c = MatchRank.CompareQuality(x.Match, y.Match);
-                if (c != 0)
-                    return c;
-                c = CompareTypeRank(x, y);
+                c = CompareQualityThenType(x, y);
                 return c != 0 ? c : RankPolicy.CompareCommonTail(x.Tail, y.Tail);
         }
     }
 
-    // Type order is deliberately neutral unless both rows belong to one of the three built-in buckets
-    // (Applications / System settings / Files) and every earlier key has already tied.
+    // The type order sits inside the quality ladder: after where the query sits in the name, before how much
+    // of the name it covers (see MatchRank.CompareQualityPlacement). A shorter file name must not outvote the
+    // user's "Applications first" just because the same prefix explains more of it.
+    private static int CompareQualityThenType(in RankKey x, in RankKey y)
+    {
+        var c = MatchRank.CompareQualityPlacement(x.Match, y.Match);
+        if (c != 0)
+            return c;
+        c = CompareTypeRank(x, y);
+        return c != 0 ? c : MatchRank.CompareQualityDetail(x.Match, y.Match);
+    }
+
+    // Only the four built-in buckets (Applications / System settings / Files / Folders) are ordered against each other;
+    // every other row shares one rank behind them. That shared rank cannot be "skip the comparison": with
+    // coverage after the type step, a pairwise skip makes the sort cyclic (app < file by type, file <
+    // plugin row by coverage, plugin row < app by coverage).
     private static int CompareTypeRank(in RankKey x, in RankKey y) =>
-        x.TypeRankApplies && y.TypeRankApplies ? x.TypeRank.CompareTo(y.TypeRank) : 0;
+        CoreTypeRank(x).CompareTo(CoreTypeRank(y));
+
+    private static int CoreTypeRank(in RankKey key) => key.TypeRankApplies ? key.TypeRank : int.MaxValue;
 }

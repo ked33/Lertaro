@@ -4,25 +4,12 @@ using Lertaro.Core.SearchIndex;
 namespace Lertaro.App.ViewModels.Search.Mapping;
 
 /// <summary>
-/// Builds the full window's rows incrementally as a search streams: each call maps and ranks only the
-/// results that have arrived since the last one, then merges them into the order already established.
+/// Maps and ranks only newly arrived full-window results, then merges them into the existing order. Each
+/// row is constructed once per query, avoiding repeated whole-snapshot mapping during progressive
+/// rendering.
+///
+/// Absorb accepts a growing prefix-stable list; AbsorbBatch accepts only the next arrival-ordered batch.
 /// </summary>
-/// <remarks>
-/// The mapper this replaces re-did everything on every paint -- rank-sort the whole snapshot, then
-/// build a fresh AppSearchResult for every row of it. At roughly 2.4us per row that is affordable once
-/// and nothing like affordable repeatedly, so painting had to be rationed, and rationing it is what
-/// produced a list that climbed to a hundred thousand rows and then sat there while the rest of the
-/// search finished.
-///
-/// Incremental removes the reason to ration. Every result is mapped exactly once no matter how many
-/// paints it appears in, so the total cost of a fully progressive search is the cost of the single
-/// pass it used to do at the end -- what changes is when that work happens, not how much of it there
-/// is. Sorting gets cheaper too (k sorts of n/k beats one sort of n), and the merges that replace it
-/// are linear passes over references, cheap enough next to construction to disappear into the noise.
-///
-/// One accumulator serves one query. A caller may hand <see cref="Absorb"/> the same growing,
-/// prefix-stable list, or hand <see cref="AbsorbBatch"/> only the new arrival-ordered batch.
-/// </remarks>
 internal sealed class StreamingResultAccumulator
 {
     private readonly record struct Entry(SearchResult Raw, AppSearchResult Row);
@@ -141,9 +128,9 @@ internal sealed class StreamingResultAccumulator
     public int FirstChangedIndex => _firstChanged;
 
     /// <summary>
-    /// The one list <see cref="Absorb"/> hands back: the content prefix, then the ranked index matches.
+    /// A stable list of the content prefix followed by the ranked index matches.
     /// </summary>
-    public List<AppSearchResult> Rows => _rows;
+    public List<AppSearchResult> Rows => new(_rows);
 
     /// <summary>How many leading rows came from a content provider rather than from the index.</summary>
     public int ContentPrefixCount => _prefixCount;
@@ -190,24 +177,23 @@ internal sealed class StreamingResultAccumulator
     /// must never rewrite the prefix a previous call read.
     /// </summary>
     /// <remarks>
-    /// The SAME list instance comes back every time, updated in place -- a fresh one per paint would be
-    /// a multi-megabyte large-object allocation several times a second for a big search. It is valid
-    /// until the next call, which is all any synchronous consumer needs; the render pump waits for the
-    /// UI to finish applying a paint before computing the next, so no consumer overlaps one. A caller
-    /// that does keep it across an await (the query-token path) must copy it first.
+    /// The merge buffer stays on the producer thread. Published lists copy references, so a user can
+    /// filter, sort or clear the previous answer while the next batch is being merged. Row identities
+    /// are retained for reconciliation; the list's membership and order remain stable.
     /// </remarks>
-    public List<AppSearchResult> Absorb(IReadOnlyList<SearchResult> arrivals)
+    public List<AppSearchResult> Absorb(IReadOnlyList<SearchResult> arrivals, CancellationToken token = default)
     {
         var start = Math.Min(_consumed, arrivals.Count);
-        return AbsorbRange(arrivals, start, arrivals.Count - start);
+        return AbsorbRange(arrivals, start, arrivals.Count - start, token);
     }
 
     /// <summary>Absorbs a batch containing only arrivals not supplied by an earlier call.</summary>
-    public List<AppSearchResult> AbsorbBatch(IReadOnlyList<SearchResult> arrivals) =>
-        AbsorbRange(arrivals, 0, arrivals.Count);
+    public List<AppSearchResult> AbsorbBatch(IReadOnlyList<SearchResult> arrivals, CancellationToken token = default) =>
+        AbsorbRange(arrivals, 0, arrivals.Count, token);
 
-    private List<AppSearchResult> AbsorbRange(IReadOnlyList<SearchResult> arrivals, int start, int count)
+    private List<AppSearchResult> AbsorbRange(IReadOnlyList<SearchResult> arrivals, int start, int count, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         _lastBatchRows.Clear();
         // Taken up at the start of a paint rather than by the thread that queued it, so one thread ever
         // touches _rows, and so the rewrite below restamps every row's position for the wider prefix.
@@ -217,11 +203,13 @@ internal sealed class StreamingResultAccumulator
 
         if (count > 0)
         {
+            var buildStart = SearchPerf.Start();
             var queriedDirectory = _queriedDirectory.Value;
             var chunk = new List<Entry>(count);
             var end = start + count;
             for (var i = start; i < end; i++)
             {
+                token.ThrowIfCancellationRequested();
                 var raw = arrivals[i];
                 // Typing an exact directory path is a request to look INSIDE it, so the directory's own
                 // index record is not one of its own results (see SearchResultMapper).
@@ -236,23 +224,34 @@ internal sealed class StreamingResultAccumulator
                 _lastBatchRows.Add(row);
                 chunk.Add(new Entry(raw, row));
             }
+            var buildMs = SearchPerf.Ms(buildStart);
 
             _consumed += count;
-            chunk.Sort(CompareEntries);
-            firstChanged = Merge(chunk);
+            var sortStart = SearchPerf.Start();
+            SortChunk(chunk, token);
+            var sortMs = SearchPerf.Ms(sortStart);
+            var mergeStart = SearchPerf.Start();
+            firstChanged = Merge(chunk, token);
+            var mergeMs = SearchPerf.Ms(mergeStart);
+
+            // A prepend moves every row that was already there, so nothing on screen can be trusted to still
+            // be in place and this paint compares from the top. Otherwise the merge's own position is where the
+            // view can start, offset by the prefix that sits in front of it.
+            var rewriteStart = SearchPerf.Start();
+            RewriteRows(prefixLanded ? 0 : firstChanged, token);
+            _firstChanged = prefixLanded ? 0 : _prefixCount + firstChanged;
+            SearchPerf.Log($"[absorb] in={count} kept={chunk.Count} total={_ranked.Count} build={buildMs:F0}ms sort={sortMs:F0}ms merge={mergeMs:F0}ms rewrite={SearchPerf.Ms(rewriteStart):F0}ms firstChanged={firstChanged}");
+            return new(_rows);
         }
 
-        // A prepend moves every row that was already there, so nothing on screen can be trusted to still
-        // be in place and this paint compares from the top. Otherwise the merge's own position is where the
-        // view can start, offset by the prefix that sits in front of it.
-        RewriteRows(prefixLanded ? 0 : firstChanged);
+        RewriteRows(prefixLanded ? 0 : firstChanged, token);
         _firstChanged = prefixLanded ? 0 : _prefixCount + firstChanged;
-        return _rows;
+        return new(_rows);
     }
 
     // Only the disturbed suffix is rewritten. Index is restamped over the same range because a row
     // inserted in the middle shifts every position after it.
-    private void RewriteRows(int fromRelative)
+    private void RewriteRows(int fromRelative, CancellationToken token = default)
     {
         var total = _prefixCount + _ranked.Count;
         while (_rows.Count < total)
@@ -262,6 +261,7 @@ internal sealed class StreamingResultAccumulator
 
         for (var i = fromRelative; i < _ranked.Count; i++)
         {
+            token.ThrowIfCancellationRequested();
             var row = _ranked[i].Row;
             // The display position, prefix included -- what it was before a prefix existed at all.
             row.Index = _prefixCount + i;
@@ -272,12 +272,81 @@ internal sealed class StreamingResultAccumulator
     private static int CompareEntries(Entry left, Entry right) =>
         RankedSearchResultComparer.Instance.Compare(left.Raw, right.Raw);
 
+    // The full window's last batch is the whole result set (the progressive cap keeps the streamed paints
+    // small), and sorting it dominated the search: 913k rows cost 6.5s on one thread. Ordering is a total
+    // order over independent rows, so sorting fixed-size blocks in parallel and merging them produces the
+    // same list with the same comparison count spread over the cores. Small batches stay on the plain path,
+    // where the split costs more than it saves.
+    private const int ParallelSortThreshold = 20_000;
+    private const int MaxSortParts = 8;
+
+    private static void SortChunk(List<Entry> chunk, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var parts = Math.Min(MaxSortParts, chunk.Count / ParallelSortThreshold);
+        if (parts < 2)
+        {
+            chunk.Sort(CompareEntries);
+            token.ThrowIfCancellationRequested();
+            return;
+        }
+
+        var partSize = (chunk.Count + parts - 1) / parts;
+        var sorted = new List<Entry>[parts];
+        Parallel.For(0, parts, new ParallelOptions { CancellationToken = token }, index =>
+        {
+            var start = index * partSize;
+            var end = Math.Min(start + partSize, chunk.Count);
+            var slice = chunk.GetRange(start, end - start);
+            slice.Sort(CompareEntries);
+            token.ThrowIfCancellationRequested();
+            sorted[index] = slice;
+        });
+
+        var merged = MergeSorted(sorted, token);
+        chunk.Clear();
+        chunk.AddRange(merged);
+    }
+
+    private static List<Entry> MergeSorted(List<Entry>[] parts, CancellationToken token)
+    {
+        var level = new List<List<Entry>>(parts);
+        while (level.Count > 1)
+        {
+            var next = new List<List<Entry>>((level.Count + 1) / 2);
+            for (var i = 0; i < level.Count; i += 2)
+                next.Add(i + 1 < level.Count ? Merge(level[i], level[i + 1], token) : level[i]);
+            level = next;
+        }
+
+        return level[0];
+    }
+
+    private static List<Entry> Merge(List<Entry> left, List<Entry> right, CancellationToken token)
+    {
+        var merged = new List<Entry>(left.Count + right.Count);
+        var i = 0;
+        var j = 0;
+        while (i < left.Count && j < right.Count)
+        {
+            token.ThrowIfCancellationRequested();
+            merged.Add(CompareEntries(right[j], left[i]) < 0 ? right[j++] : left[i++]);
+        }
+        token.ThrowIfCancellationRequested();
+        while (i < left.Count)
+            merged.Add(left[i++]);
+        while (j < right.Count)
+            merged.Add(right[j++]);
+        return merged;
+    }
+
     private static string NormalizePath(string path) =>
         path.Length > 3 && path[^1] == '\\' ? path.TrimEnd('\\') : path;
 
     /// <summary>Merges a sorted batch into the ranked list and returns the position it first disturbed.</summary>
-    private int Merge(List<Entry> chunk)
+    private int Merge(List<Entry> chunk, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (chunk.Count == 0)
             return _ranked.Count;
 
@@ -299,6 +368,7 @@ internal sealed class StreamingResultAccumulator
         var writeIndex = _ranked.Count - 1;
         while (oldIndex >= firstChanged && chunkIndex >= 0)
         {
+            token.ThrowIfCancellationRequested();
             if (CompareEntries(chunk[chunkIndex], _ranked[oldIndex]) >= 0)
                 _ranked[writeIndex--] = chunk[chunkIndex--];
             else

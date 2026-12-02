@@ -5,13 +5,8 @@ using Lertaro.Core.IndexV2.Persistence;
 
 namespace Lertaro.Core.IndexV2.Search;
 
-// Alias-fallback matching tiers for SearchMatcher.MatchOne, split out (composition, not a partial class)
-// to keep SearchMatcher.cs under the project's line limit. SearchMatcher itself keeps the primary
-// unique-name scan orchestration and dispatch (MatchOne); this file holds the two fallback tiers that
-// only run once a candidate's literal name has already failed to match: the general per-alias fallback
-// (TryMatchAliases -- also called directly by SearchMatcherPath, via the thin SearchMatcher.TryMatchAliases
-// forwarder that preserves that external call site) and the mixed-alphabet last resort (TryMatchMixed,
-// only ever reached from SearchMatcher.MatchOne).
+// Applies general alias matching and then mixed-alphabet fallback after the literal name fails.
+// SearchMatcherPath also calls TryMatchAliases through SearchMatcher's forwarding method.
 internal static class SearchMatcherAliasExtensions
 {
     // Last-resort tier for a query mixing an alias provider's own two alphabets: only
@@ -106,13 +101,14 @@ internal static class SearchMatcherAliasExtensions
             // Aliases are read the alias side's way -- each term as a run if it can be, as a subsequence
             // otherwise (see FzfPatternAliasReading) -- while the boundary rule below stays keyed on what
             // the user actually typed. A provider that declares no structure has no boundary to align to,
-            // so it keeps the strict reading.
+            // so it keeps the strict reading, and so does an alias that rewrites the candidate's own
+            // script instead of spelling it out.
             var separator = AliasProviderRegistry.GetSyllableSeparator(snapshot.AliasProviderId(e));
-            var aliasPattern = ctx.Pattern.ReadingFor(separator);
             FzfPatternResult aliasMatch;
             bool hit;
             var decodedLength = -1; // -1: not decoded to chars yet (the ASCII/byte fast path below skips it)
             var isAsciiAlias = Ascii.IsValid(aliasUtf8);
+            var aliasPattern = isAsciiAlias ? ctx.Pattern.ReadingFor(separator) : ctx.Pattern;
             if (isAsciiAlias)
             {
                 var bytePattern = separator == '\0' ? ctx.BytePattern : ctx.AliasBytePattern;
