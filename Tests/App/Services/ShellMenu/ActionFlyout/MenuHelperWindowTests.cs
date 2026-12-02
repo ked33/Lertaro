@@ -6,10 +6,12 @@ namespace Lertaro.App.Tests.Services.ShellMenu.ActionFlyout;
 public sealed class MenuHelperWindowTests
 {
     [TestMethod]
-    public void DismissalReturnsForegroundToTheWindowThatOpenedTheMenu()
+    [DataRow(2)]
+    [DataRow(0)]
+    public void DismissalReturnsForegroundToTheWindowThatOpenedTheMenu(int foreground)
     {
         IntPtr explorer = 1, helper = 2, restored = IntPtr.Zero;
-        MenuHelperWindow.RelinquishForeground(helper, helper, explorer, hwnd =>
+        MenuHelperWindow.RelinquishForeground(helper, foreground, explorer, hwnd =>
         {
             restored = hwnd;
             return true;

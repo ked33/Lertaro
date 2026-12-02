@@ -34,19 +34,21 @@ internal static class QuickNavigationHookHandlers
         var insideApp = InlineSearchWindowNativeMethods.IsPointInsideWindow(x, y);
         _ = dispatcher.BeginInvoke(() =>
         {
-            if (QuickNavigationMenu.ConsumeMiddleClick(insideApp, foregroundAtPress)) return;
+            if (QuickNavigationMenu.ConsumeMiddleClick(x, y, insideApp, foregroundAtPress)) return;
             if (generation == Volatile.Read(ref _triggerGeneration) && UserSettings.Load().Hotkeys.QuickNavTriggerOnMiddleClick)
-                QueueTrigger(dispatcher, x, y, MouseTriggerType.MiddleClick, generation);
+                QueueTrigger(dispatcher, x, y, MouseTriggerType.MiddleClick, generation, foregroundAtPress: foregroundAtPress);
         });
     }
 
-    private static void QueueTrigger(Dispatcher dispatcher, int x, int y, MouseTriggerType triggerType, int generation, IntPtr view = default)
+    private static void QueueTrigger(Dispatcher dispatcher, int x, int y, MouseTriggerType triggerType, int generation,
+        IntPtr view = default, IntPtr foregroundAtPress = default)
     {
         var before = ReadHost();
         ShellThread.Run("QuickNavigationGate", () =>
         {
             if (generation != Volatile.Read(ref _triggerGeneration)) return;
-            var resolved = triggerType == MouseTriggerType.MiddleClick ? ResolveMiddleClickHost(before, x, y) : before;
+            var fromMiddleClick = triggerType == MouseTriggerType.MiddleClick;
+            var resolved = fromMiddleClick ? ResolveMiddleClickHost(before, x, y, foregroundAtPress, generation) : before;
             if (resolved is not { } host) return;
             var tracker = InlineSearchManager.Instance.ExplorerTracker;
             bool IsCurrent()
@@ -65,7 +67,7 @@ internal static class QuickNavigationHookHandlers
             var capture = triggerType == MouseTriggerType.MiddleClick && !host.IsDesktop
                 && host.Process.Equals("explorer", StringComparison.OrdinalIgnoreCase)
                 ? ExplorerHoveredFolder.CaptureAsync(host.Hwnd, x, y) : null;
-            _ = ShowAfterHoverCaptureAsync(dispatcher, x, y, IsCurrent, capture);
+            _ = ShowAfterHoverCaptureAsync(dispatcher, x, y, IsCurrent, capture, fromMiddleClick);
         });
     }
 
@@ -73,7 +75,8 @@ internal static class QuickNavigationHookHandlers
         => expectedHwnd != IntPtr.Zero && expectedHwnd == actualHwnd
             && string.Equals(expectedPath, actualPath, StringComparison.OrdinalIgnoreCase);
 
-    private static async Task ShowAfterHoverCaptureAsync(Dispatcher dispatcher, int x, int y, Func<bool> isCurrent, Task<string?>? capture)
+    private static async Task ShowAfterHoverCaptureAsync(Dispatcher dispatcher, int x, int y, Func<bool> isCurrent,
+        Task<string?>? capture, bool fromMiddleClick)
     {
         string? hoveredFolder = null;
         try
@@ -86,10 +89,11 @@ internal static class QuickNavigationHookHandlers
         {
             Logger.Log($"[QuickNavigation] Hover capture failed: {ex.Message}", LogLevel.Debug);
         }
-        _ = dispatcher.BeginInvoke(() => QuickNavigationMenu.Show(x, y, hoveredFolder, isCurrent));
+        _ = dispatcher.BeginInvoke(() => QuickNavigationMenu.Show(x, y, hoveredFolder, isCurrent, fromMiddleClick));
     }
 
-    private static QuickNavMiddleClickActivation.Host? ResolveMiddleClickHost(QuickNavMiddleClickActivation.Host before, int x, int y)
+    private static QuickNavMiddleClickActivation.Host? ResolveMiddleClickHost(QuickNavMiddleClickActivation.Host before,
+        int x, int y, IntPtr foregroundAtPress, int generation)
     {
         var under = InlineSearchWindowNativeMethods.WindowFromPoint(new InlineSearchWindowNativeMethods.POINT { x = x, y = y });
         var root = under == IntPtr.Zero ? IntPtr.Zero : ExplorerNativeHooks.GetAncestor(under, ExplorerNativeHooks.GA_ROOTOWNER);
@@ -98,6 +102,13 @@ internal static class QuickNavigationHookHandlers
             root,
             AppNativeHelper.GetProcessNameOfWindow(root),
             AppNativeHelper.GetClassNameOfWindow(under));
+        // A middle press on an Explorer file does not necessarily activate Explorer. If Windows
+        // had no foreground at press time and still has none, activate that exact file-list host.
+        if (foregroundAtPress == IntPtr.Zero && QuickNavMiddleClickActivation.ShouldWait(click)
+            && AppNativeHelper.GetClassNameOfWindow(root) == "CabinetWClass"
+            && Core.Hook.InlineSearch.ExplorerBackgroundHitTest.IsFolderView(under)
+            && generation == Volatile.Read(ref _triggerGeneration) && ExplorerNativeHooks.GetForegroundWindow() == IntPtr.Zero)
+            ExplorerNativeHooks.SetForegroundWindow(root);
         return QuickNavMiddleClickActivation.Resolve(before, click, ReadHost, Thread.Sleep);
     }
 

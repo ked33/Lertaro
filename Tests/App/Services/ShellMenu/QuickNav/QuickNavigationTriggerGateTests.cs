@@ -55,6 +55,31 @@ public sealed class QuickNavigationTriggerGateTests
         Assert.IsTrue(QuickNavigationTriggerGate.IsDesktopBackgroundClass("WorkerW", isDesktopHost: true));
     }
 
+    [StaTestMethod]
+    public void ClassicExplorerFileAndDesktopIconHaveDifferentMiddleClickBehavior()
+    {
+        using var list = new System.Windows.Forms.ListView
+        {
+            Width = 300, Height = 200, View = System.Windows.Forms.View.Details
+        };
+        list.Columns.Add("Name", 250);
+        var row = list.Items.Add("sample.txt");
+        var view = list.Handle;
+        var bounds = row.Bounds;
+        Assert.IsGreaterThan(0, bounds.Height);
+        var file = list.PointToScreen(new System.Drawing.Point(bounds.Left + 5, bounds.Top + bounds.Height / 2));
+        var empty = list.PointToScreen(new System.Drawing.Point(250, 180));
+
+        bool CanShow(bool desktop, System.Drawing.Point point, MouseTriggerType trigger)
+            => QuickNavigationTriggerGate.CanShowInFileList(view, "SysListView32", desktop, point.X, point.Y, trigger);
+
+        Assert.IsTrue(CanShow(false, file, MouseTriggerType.MiddleClick));
+        Assert.IsFalse(CanShow(true, file, MouseTriggerType.MiddleClick));
+        Assert.IsTrue(CanShow(true, empty, MouseTriggerType.MiddleClick));
+        Assert.IsFalse(CanShow(false, file, MouseTriggerType.DoubleClick));
+        Assert.IsTrue(CanShow(false, empty, MouseTriggerType.DoubleClick));
+    }
+
     [TestMethod]
     public void TheViewLeftBehindByHiddenIconsCountsToo() =>
         // SHELLDLL_DefView is what remains once its SysListView32 child is hidden. Reaching it means the

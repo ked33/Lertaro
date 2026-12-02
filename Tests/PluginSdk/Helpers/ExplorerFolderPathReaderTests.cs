@@ -6,6 +6,47 @@ namespace Lertaro.PluginSdk.Tests.Helpers;
 public sealed class ExplorerFolderPathReaderTests
 {
     [TestMethod]
+    public void DirectFileLookupChecksTheShellDisplayNameAndSkipsHiddenEntries()
+    {
+        var directory = Directory.CreateTempSubdirectory("lertaro-hover-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "Report.txt");
+            File.WriteAllText(path, "");
+            var folder = new ShellFolder(directory.FullName);
+            var items = new ShellItems(new ShellItem(path, IsFolder: false));
+
+            folder.DisplayName = "Report.txt";
+            Assert.IsTrue(ExplorerFolderPathReader.IsDisplayedFile(folder, items, "Report.txt", default));
+            Assert.IsFalse(ExplorerFolderPathReader.IsDisplayedFile(folder, items, "Report", default));
+            folder.DisplayName = "Report";
+            Assert.IsTrue(ExplorerFolderPathReader.IsDisplayedFile(folder, items, "Report", default));
+
+            File.SetAttributes(path, FileAttributes.Hidden);
+            Assert.IsFalse(ExplorerFolderPathReader.IsDisplayedFile(folder, items, "Report", default));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    public sealed record ShellItem(string Path, bool IsFolder)
+    {
+        public bool IsFileSystem => true;
+    }
+
+    public sealed class ShellFolder(string path)
+    {
+        public ShellItem Self { get; } = new(path, true);
+        public string DisplayName { get; set; } = "";
+        public string GetDetailsOf(ShellItem item, int column) => DisplayName;
+    }
+
+    public sealed class ShellItems(ShellItem item)
+    {
+        public ShellItem? Item(string name) =>
+            Path.GetFileName(item.Path).Equals(name, StringComparison.OrdinalIgnoreCase) ? item : null;
+    }
+
+    [TestMethod]
     public void AUniquePhysicalFolderKeepsItsActualPath()
     {
         var path = ExplorerFolderPathReader.ResolveUniqueFolder([(@"C:\Users\Test\Downloads", true)], _ => true);

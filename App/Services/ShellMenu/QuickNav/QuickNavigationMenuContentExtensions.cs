@@ -327,16 +327,18 @@ internal static class QuickNavigationMenuContentExtensions
             if (e.ChangedButton != System.Windows.Input.MouseButton.Middle ||
                 QuickNavigationMenu.FindVisualParent<MenuItem>(e.OriginalSource as DependencyObject) != menuItem) return;
 
-            e.Handled = true; // Do not let MenuItem turn this into its ordinary Click action.
             if (e.RoutedEvent == UIElement.PreviewMouseDownEvent)
             {
-                pressed = menuItem.IsEnabled;
+                // The root menu handles a second press at its opening point before any row.
+                pressed = !e.Handled && menuItem.IsEnabled;
+                e.Handled = true;
                 return;
             }
 
             // The global hook opens this menu on middle DOWN. Its trailing UP must not open a folder.
             var wasPressed = pressed;
             pressed = false;
+            e.Handled = true;
             if (wasPressed) OpenFolder();
         };
         menuItem.AddHandler(UIElement.PreviewMouseDownEvent, handle, handledEventsToo: true);

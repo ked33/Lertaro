@@ -63,7 +63,7 @@ internal class MenuHelperWindow : Window, ITransientHostWindow
         // Show can activate the helper. A replacement popup reusing the foreground helper
         // inherits the original window so either popup can return focus to Explorer.
         var foreground = ExplorerNativeHooks.GetForegroundWindow();
-        if (foreground != HandleIfCreated)
+        if (foreground != IntPtr.Zero && foreground != HandleIfCreated)
             window._returnFocusTo = foreground;
         if (!window.IsVisible)
         {
@@ -94,7 +94,9 @@ internal class MenuHelperWindow : Window, ITransientHostWindow
     internal static void RelinquishForeground(IntPtr helper, IntPtr foreground, IntPtr target,
         Func<IntPtr, bool> restore, Action hide)
     {
-        if (helper == IntPtr.Zero || foreground != helper) return;
+        // Windows can report no foreground window while the popup is deactivating.
+        // A real foreground window other than our helper owns the user's new focus.
+        if (helper == IntPtr.Zero || (foreground != IntPtr.Zero && foreground != helper)) return;
         // If the original window disappeared or Windows refuses the handoff, hiding the
         // still-active helper lets Windows choose the next foreground window.
         if (target == IntPtr.Zero || target == helper || !restore(target)) hide();

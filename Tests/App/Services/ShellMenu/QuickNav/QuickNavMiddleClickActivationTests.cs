@@ -42,6 +42,16 @@ public sealed class QuickNavigationMiddleClickActivationTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void MiddleClickAtTheOpeningPointDismissesEvenWhenThePopupCoversIt(bool insideApp)
+    {
+        var helper = new IntPtr(0x33);
+        Assert.AreEqual(QuickNavMiddleClickActivation.ClickAction.Dismiss,
+            QuickNavMiddleClickActivation.Route(insideApp, true, IntPtr.Zero, helper, atOpeningPoint: true));
+    }
+
+    [TestMethod]
     public void OnlyAnExplorerFileListIsWorthWaitingFor()
     {
         Assert.IsTrue(QuickNavMiddleClickActivation.ShouldWait(
@@ -66,6 +76,19 @@ public sealed class QuickNavigationMiddleClickActivationTests
 
         Assert.AreEqual(0, reads);
         Assert.AreEqual(Explorer, result?.Hwnd);
+    }
+
+    [TestMethod]
+    public void ReopenedExplorerCanPublishItsFolderAfterTheForegroundEvent()
+    {
+        var waited = 0;
+        var result = QuickNavMiddleClickActivation.Resolve(
+            Host(Explorer, null), new(Explorer, "explorer", "DirectUIHWND"),
+            () => Host(Explorer, waited == 0 ? null : @"C:\current"),
+            ms => waited += ms);
+
+        Assert.AreEqual(QuickNavMiddleClickActivation.PollMs, waited);
+        Assert.AreEqual(@"C:\current", result?.Path);
     }
 
     [TestMethod]

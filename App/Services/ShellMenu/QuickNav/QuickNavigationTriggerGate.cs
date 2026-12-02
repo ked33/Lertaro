@@ -54,22 +54,22 @@ internal static class QuickNavigationTriggerGate
 
         if (!Core.Hook.InlineSearch.ExplorerBackgroundHitTest.IsFolderView(hwndUnderCursor)) return false;
 
-        if (!clsName.Equals("DirectUIHWND", StringComparison.OrdinalIgnoreCase) &&
-            !clsName.Equals("SysListView32", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
+        return CanShowInFileList(hwndUnderCursor, clsName, isDesktopHost, x, y, triggerType);
+    }
 
+    internal static bool CanShowInFileList(IntPtr view, string clsName, bool isDesktopHost, int x, int y, MouseTriggerType triggerType)
+    {
+        if (!QuickNavMiddleClickActivation.IsFileListClass(clsName)) return false;
         if (clsName.Equals("SysListView32", StringComparison.OrdinalIgnoreCase))
         {
-            // Desktop is not reliably enumerated by Shell.Application.Windows(). Only a successful
-            // hit test that found no item permits this click; failed reads must not count as empty.
-            return DesktopIconHitTester.IsPointOnDesktopIcon(hwndUnderCursor, x, y) == false;
+            // Explorer also uses the classic list. Its files accept middle-click, while desktop
+            // icons and double-clicked files must keep their normal shell actions.
+            return (!isDesktopHost && triggerType == MouseTriggerType.MiddleClick)
+                || DesktopIconHitTester.IsPointOnDesktopIcon(view, x, y) == false;
         }
 
-        // A middle click can open the hovered folder menu even when Explorer has a selection.
         return triggerType == MouseTriggerType.MiddleClick
-            || Core.Hook.InlineSearch.ExplorerBackgroundHitTest.IsBackground(hwndUnderCursor, x, y);
+            || Core.Hook.InlineSearch.ExplorerBackgroundHitTest.IsBackground(view, x, y);
     }
 
     // Third-party file managers (Directory Opus, Total Commander, ...) integrate through their

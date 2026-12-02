@@ -18,8 +18,10 @@ internal static class QuickNavMiddleClickActivation
 
     internal enum ClickAction { Ignore, Dismiss, Trigger }
 
-    internal static ClickAction Route(bool insideApp, bool menuIsOpen, IntPtr foregroundAtPress, IntPtr helper)
+    internal static ClickAction Route(bool insideApp, bool menuIsOpen, IntPtr foregroundAtPress, IntPtr helper,
+        bool atOpeningPoint = false)
     {
+        if (menuIsOpen && atOpeningPoint) return ClickAction.Dismiss;
         if (insideApp) return ClickAction.Ignore; // Menu rows handle their own middle-button release.
         if (menuIsOpen) return ClickAction.Dismiss;
         // Deactivation may close the popup before its hook message reaches the UI dispatcher.
@@ -41,7 +43,7 @@ internal static class QuickNavMiddleClickActivation
     // Null when the clicked Explorer never became the tracked window: the menu stays closed.
     internal static Host? Resolve(Host before, ClickTarget click, Func<Host> read, Action<int> wait, int waitMs = WaitMs, int pollMs = PollMs)
     {
-        if (!ShouldWait(click) || before.Hwnd == click.Root)
+        if (!ShouldWait(click) || (before.Hwnd == click.Root && !string.IsNullOrEmpty(before.Path)))
             return before;
 
         var waited = 0;

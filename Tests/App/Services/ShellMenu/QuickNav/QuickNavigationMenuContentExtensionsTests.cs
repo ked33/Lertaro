@@ -129,6 +129,21 @@ public sealed class QuickNavigationMenuContentExtensionsTests
     }
 
     [StaTestMethod]
+    public void MiddleClick_OpeningPointOverAFolder_DismissalPressDoesNotArmTheRow()
+    {
+        var row = new MenuItem();
+        var opens = 0;
+        QuickNavigationMenuContentExtensions.AttachMiddleClick(row, Folder(), true, () => opens++);
+        row.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Middle)
+        {
+            RoutedEvent = UIElement.PreviewMouseDownEvent, Handled = true
+        });
+        RaiseButton(row, UIElement.PreviewMouseUpEvent);
+
+        Assert.AreEqual(0, opens);
+    }
+
+    [StaTestMethod]
     [DataRow(false, true, true, false)] // File or command, even if it has an available path.
     [DataRow(true, false, true, false)] // Category or a continuation page of a real folder.
     [DataRow(true, true, false, false)] // Unavailable folder or missing provider path.

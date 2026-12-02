@@ -133,6 +133,11 @@ public static class ExplorerFolderPathReader
         {
             cancellationToken.ThrowIfCancellationRequested();
             items = ((dynamic)folder).Items();
+            if (IsDisplayedFile(folder, items!, name, cancellationToken))
+            {
+                yield return (string.Empty, false);
+                yield break;
+            }
             var count = (int)((dynamic)items!).Count;
             var timer = Stopwatch.StartNew();
             // ponytail: a bounded display-name scan avoids relying on undocumented UIA item indexes.
@@ -155,6 +160,58 @@ public static class ExplorerFolderPathReader
             }
         }
         finally { Release(items); }
+    }
+
+    // A file with this exact Shell display name rules out a unique folder. For an ordinary
+    // filesystem view, try the literal name and files with a hidden extension before scanning
+    // every Shell item. Folder matches and virtual views still need the full ambiguity check.
+    internal static bool IsDisplayedFile(object folder, object items, string name, CancellationToken token)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name is "." or ".." || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            return false;
+        object? self = null;
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            self = ((dynamic)folder).Self;
+            if (self == null || !(bool)((dynamic)self).IsFileSystem) return false;
+            string location = ((dynamic)self).Path;
+            if (!Path.IsPathFullyQualified(location) || location.StartsWith(@"\\", StringComparison.Ordinal)
+                || new DriveInfo(Path.GetPathRoot(location)!).DriveType != DriveType.Fixed) return false;
+
+            bool MatchesFile(string fileName)
+            {
+                object? item = null;
+                try
+                {
+                    item = ((dynamic)items).Item(fileName);
+                    if (item == null || (bool)((dynamic)item).IsFolder
+                        || !string.Equals((string)((dynamic)folder).GetDetailsOf(item, 0), name, StringComparison.Ordinal))
+                        return false;
+                    // Item(name) can return hidden Shell items absent from indexed enumeration.
+                    var attributes = File.GetAttributes((string)((dynamic)item).Path);
+                    return (attributes & (FileAttributes.Directory | FileAttributes.Hidden | FileAttributes.System)) == 0;
+                }
+                finally { Release(item); }
+            }
+
+            if (MatchesFile(name)) return true;
+            // ponytail: after eight candidates use the normal bounded Shell scan.
+            foreach (var candidate in Directory.EnumerateFiles(location, name + ".*").Take(8))
+            {
+                token.ThrowIfCancellationRequested();
+                var fileName = Path.GetFileName(candidate);
+                if (string.Equals(Path.GetFileNameWithoutExtension(fileName), name, StringComparison.OrdinalIgnoreCase)
+                    && MatchesFile(fileName)) return true;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or COMException or ArgumentException
+            or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException or InvalidCastException)
+        {
+            // A provider can decline named lookup while still supporting indexed enumeration.
+        }
+        finally { Release(self); }
+        return false;
     }
 
     internal static string? ResolveUniqueFolder(IEnumerable<(string Path, bool IsFolder)> matches,
