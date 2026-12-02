@@ -14,6 +14,34 @@ public sealed class QuickNavigationMiddleClickActivationTests
         new(hwnd, "host", "CabinetWClass", IsDesktop: false, path);
 
     [TestMethod]
+    public void RepeatedMiddleClicksOpenDismissAndReopenAfterExplorerRegainsForeground()
+    {
+        var helper = new IntPtr(0x33);
+        Assert.AreEqual(QuickNavMiddleClickActivation.ClickAction.Trigger,
+            QuickNavMiddleClickActivation.Route(false, false, Explorer, IntPtr.Zero));
+        Assert.AreEqual(QuickNavMiddleClickActivation.ClickAction.Dismiss,
+            QuickNavMiddleClickActivation.Route(false, true, helper, helper));
+        Assert.AreEqual(QuickNavMiddleClickActivation.ClickAction.Trigger,
+            QuickNavMiddleClickActivation.Route(false, false, Explorer, helper));
+    }
+
+    [TestMethod]
+    public void MiddleClickDeliveredAfterThePopupClosedCannotReopenIt()
+    {
+        var helper = new IntPtr(0x33);
+        Assert.AreEqual(QuickNavMiddleClickActivation.ClickAction.Ignore,
+            QuickNavMiddleClickActivation.Route(false, false, helper, helper));
+    }
+
+    [TestMethod]
+    public void MiddleClickOnMenuItemIsLeftToItsWpfHandler()
+    {
+        var helper = new IntPtr(0x33);
+        Assert.AreEqual(QuickNavMiddleClickActivation.ClickAction.Ignore,
+            QuickNavMiddleClickActivation.Route(true, true, helper, helper));
+    }
+
+    [TestMethod]
     public void OnlyAnExplorerFileListIsWorthWaitingFor()
     {
         Assert.IsTrue(QuickNavMiddleClickActivation.ShouldWait(

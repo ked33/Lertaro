@@ -52,12 +52,12 @@ public sealed class PipeRequestBinarySerializerTests
 
     [TestMethod]
     [DataRow(IpcMessageId.MouseClick, 0L)]
-    [DataRow(IpcMessageId.MouseMiddleClick, 0L)]
+    [DataRow(IpcMessageId.MouseMiddleClick, 0x987654321L)]
     [DataRow(IpcMessageId.MouseDoubleClick, 0x123456789L)]
-    public async Task WriteMessageAsync_MouseMessage_RoundTripsCoordinates(IpcMessageId kind, long view)
+    public async Task WriteMessageAsync_MouseMessage_RoundTripsCoordinatesAndHandle(IpcMessageId kind, long hwnd)
     {
         using var stream = new MemoryStream();
-        var message = new IpcMessage { Id = kind, MouseX = 100, MouseY = -50, Hwnd = view };
+        var message = new IpcMessage { Id = kind, MouseX = 100, MouseY = -50, Hwnd = hwnd };
         await PipeRequestBinarySerializer.WriteMessageAsync(stream, message);
         stream.Position = 0;
 
@@ -65,7 +65,33 @@ public sealed class PipeRequestBinarySerializerTests
 
         Assert.AreEqual(100, result.MouseX);
         Assert.AreEqual(-50, result.MouseY);
-        Assert.AreEqual(view, result.Hwnd);
+        Assert.AreEqual(hwnd, result.Hwnd);
+    }
+
+    [TestMethod]
+    public async Task ReadMessageAsync_LegacyMiddleClickWithoutForeground_PreservesNextFrame()
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write(0x51504C53);
+            writer.Write(5);
+            writer.Write(sizeof(byte) + 2 * sizeof(int));
+            writer.Write((byte)IpcMessageId.MouseMiddleClick);
+            writer.Write(-80);
+            writer.Write(45);
+        }
+        await PipeRequestBinarySerializer.WriteMessageAsync(stream, new IpcMessage { Id = IpcMessageId.Stop });
+        stream.Position = 0;
+
+        var click = await PipeRequestBinarySerializer.ReadMessageAsync(stream);
+        var next = await PipeRequestBinarySerializer.ReadMessageAsync(stream);
+
+        Assert.AreEqual(IpcMessageId.MouseMiddleClick, click.Id);
+        Assert.AreEqual(-80, click.MouseX);
+        Assert.AreEqual(45, click.MouseY);
+        Assert.AreEqual(0L, click.Hwnd);
+        Assert.AreEqual(IpcMessageId.Stop, next.Id);
     }
 
     [TestMethod]

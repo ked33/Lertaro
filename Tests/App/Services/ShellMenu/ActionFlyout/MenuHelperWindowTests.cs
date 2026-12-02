@@ -1,0 +1,46 @@
+using Lertaro.App.Services.ShellMenu.ActionFlyout;
+
+namespace Lertaro.App.Tests.Services.ShellMenu.ActionFlyout;
+
+[TestClass]
+public sealed class MenuHelperWindowTests
+{
+    [TestMethod]
+    public void DismissalReturnsForegroundToTheWindowThatOpenedTheMenu()
+    {
+        IntPtr explorer = 1, helper = 2, restored = IntPtr.Zero;
+        MenuHelperWindow.RelinquishForeground(helper, helper, explorer, hwnd =>
+        {
+            restored = hwnd;
+            return true;
+        }, () => Assert.Fail("The reusable helper can stay parked after restoring Explorer."));
+
+        Assert.AreEqual(explorer, restored);
+    }
+
+    [TestMethod]
+    public void DismissalPreservesTheWindowTheUserSwitchedTo()
+    {
+        MenuHelperWindow.RelinquishForeground(2, 3, 1,
+            _ => throw new AssertFailedException("Another window already owns foreground."),
+            () => Assert.Fail("The helper already lost activation."));
+    }
+
+    [TestMethod]
+    [DataRow(0, false)]
+    [DataRow(2, false)]
+    [DataRow(1, true)]
+    public void UnavailableTargetHidesTheForegroundHelper(int target, bool expectAttempt)
+    {
+        var attempted = false;
+        var hidden = false;
+        MenuHelperWindow.RelinquishForeground(2, 2, target, _ =>
+        {
+            attempted = true;
+            return false;
+        }, () => hidden = true);
+
+        Assert.AreEqual(expectAttempt, attempted);
+        Assert.IsTrue(hidden);
+    }
+}

@@ -17,25 +17,31 @@ internal static class QuickNavigationHookHandlers
     public static void AttachTo(HookIpcClient hookClient, Dispatcher dispatcher)
     {
         hookClient.OnMouseDoubleClick += (x, y, view) => HandleDoubleClick(dispatcher, x, y, view);
-        hookClient.OnMouseMiddleClick += (x, y) => HandleMiddleClick(dispatcher, x, y);
+        hookClient.OnMouseMiddleClick += (x, y, foreground) => HandleMiddleClick(dispatcher, x, y, foreground);
     }
 
     private static void HandleDoubleClick(Dispatcher dispatcher, int x, int y, IntPtr view)
     {
         if (view == IntPtr.Zero || !UserSettings.Load().Hotkeys.QuickNavTriggerOnDoubleClick) return;
-        QueueTrigger(dispatcher, x, y, MouseTriggerType.DoubleClick, view);
+        var generation = Interlocked.Increment(ref _triggerGeneration);
+        if (!InlineSearchWindowNativeMethods.IsPointInsideWindow(x, y))
+            QueueTrigger(dispatcher, x, y, MouseTriggerType.DoubleClick, generation, view);
     }
 
-    private static void HandleMiddleClick(Dispatcher dispatcher, int x, int y)
-    {
-        if (!UserSettings.Load().Hotkeys.QuickNavTriggerOnMiddleClick) return;
-        QueueTrigger(dispatcher, x, y, MouseTriggerType.MiddleClick);
-    }
-
-    private static void QueueTrigger(Dispatcher dispatcher, int x, int y, MouseTriggerType triggerType, IntPtr view = default)
+    private static void HandleMiddleClick(Dispatcher dispatcher, int x, int y, IntPtr foregroundAtPress)
     {
         var generation = Interlocked.Increment(ref _triggerGeneration);
-        if (InlineSearchWindowNativeMethods.IsPointInsideWindow(x, y)) return;
+        var insideApp = InlineSearchWindowNativeMethods.IsPointInsideWindow(x, y);
+        _ = dispatcher.BeginInvoke(() =>
+        {
+            if (QuickNavigationMenu.ConsumeMiddleClick(insideApp, foregroundAtPress)) return;
+            if (generation == Volatile.Read(ref _triggerGeneration) && UserSettings.Load().Hotkeys.QuickNavTriggerOnMiddleClick)
+                QueueTrigger(dispatcher, x, y, MouseTriggerType.MiddleClick, generation);
+        });
+    }
+
+    private static void QueueTrigger(Dispatcher dispatcher, int x, int y, MouseTriggerType triggerType, int generation, IntPtr view = default)
+    {
         var before = ReadHost();
         ShellThread.Run("QuickNavigationGate", () =>
         {

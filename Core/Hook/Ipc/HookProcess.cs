@@ -455,10 +455,12 @@ public sealed class HookProcess : IDisposable
             };
             _mouseHook.OnMouseMiddleClick += (x, y) =>
             {
+                // WPF can dismiss the popup and hand foreground back before the App reads this click.
+                var foreground = KeyboardNativeMethods.GetForegroundWindow();
                 if (ShouldSuppressQuickNavTrigger()) return;
                 Logger.Log($"[HookProcess] OnMouseMiddleClick at ({x}, {y}). ActiveHwnd={_explorerTracker?.ActiveHwnd}, IsExplorerOrDesktopActive={_explorerTracker?.IsExplorerOrDesktopActive}", LogLevel.Debug);
                 RequestMenuTriggerPathRead();
-                _ipcServer.SendMessage(new IpcMessage { Id = IpcMessageId.MouseMiddleClick, MouseX = x, MouseY = y });
+                _ipcServer.SendMessage(new IpcMessage { Id = IpcMessageId.MouseMiddleClick, MouseX = x, MouseY = y, Hwnd = foreground });
             };
             _mouseHook.Start();
 

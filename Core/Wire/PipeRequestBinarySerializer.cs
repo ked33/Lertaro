@@ -111,7 +111,7 @@ public static class PipeRequestBinarySerializer
             case IpcMessageId.MouseMiddleClick:
                 writer.Write(msg.MouseX);
                 writer.Write(msg.MouseY);
-                if (msg.Id == IpcMessageId.MouseDoubleClick) writer.Write(msg.Hwnd);
+                if (msg.Id != IpcMessageId.MouseClick) writer.Write(msg.Hwnd);
                 break;
 
             case IpcMessageId.ExplorerActivated:
@@ -250,7 +250,7 @@ public static class PipeRequestBinarySerializer
             case IpcMessageId.MouseMiddleClick:
                 msg.MouseX = reader.ReadInt32();
                 msg.MouseY = reader.ReadInt32();
-                if (msg.Id == IpcMessageId.MouseDoubleClick && reader.BaseStream.Position < reader.BaseStream.Length)
+                if (msg.Id != IpcMessageId.MouseClick && reader.BaseStream.Position < reader.BaseStream.Length)
                     msg.Hwnd = reader.ReadInt64();
                 break;
 

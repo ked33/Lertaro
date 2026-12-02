@@ -1,8 +1,10 @@
 using System.Windows;
+using System.Windows.Interop;
 
 using Lertaro.App.Helpers.Visuals;
 using Lertaro.App.Services.Theme;
 using Lertaro.App.Views.Controls.Dialogs;
+using Lertaro.Core.Hook;
 
 namespace Lertaro.App.Services.ShellMenu.ActionFlyout;
 
@@ -15,6 +17,9 @@ internal class MenuHelperWindow : Window, ITransientHostWindow
     // enumerator. A closed WPF window cannot be shown again, so this one is shown once and then only moved;
     // anything that does close it drops the singleton, and the next Acquire builds a replacement.
     private static MenuHelperWindow? _shared;
+    private IntPtr _returnFocusTo;
+
+    internal static IntPtr HandleIfCreated => _shared == null ? IntPtr.Zero : new WindowInteropHelper(_shared).Handle;
 
     private MenuHelperWindow()
     {
@@ -55,6 +60,11 @@ internal class MenuHelperWindow : Window, ITransientHostWindow
     internal static MenuHelperWindow Acquire(int physicalX, int physicalY)
     {
         var window = _shared ??= new MenuHelperWindow();
+        // Show can activate the helper. A replacement popup reusing the foreground helper
+        // inherits the original window so either popup can return focus to Explorer.
+        var foreground = ExplorerNativeHooks.GetForegroundWindow();
+        if (foreground != HandleIfCreated)
+            window._returnFocusTo = foreground;
         if (!window.IsVisible)
         {
             // Parked before the first Show, like every other window here: Show hands the window to the OS,
@@ -71,7 +81,22 @@ internal class MenuHelperWindow : Window, ITransientHostWindow
     internal static void Release(MenuHelperWindow window)
     {
         window.LostActivation = null;
-        if (ReferenceEquals(_shared, window))
-            WindowParking.Park(window);
+        if (!ReferenceEquals(_shared, window)) return;
+
+        var target = window._returnFocusTo;
+        window._returnFocusTo = IntPtr.Zero;
+        RelinquishForeground(HandleIfCreated, ExplorerNativeHooks.GetForegroundWindow(), target,
+            hwnd => ExplorerNativeHooks.IsWindowVisible(hwnd) && !ExplorerNativeHooks.IsIconic(hwnd)
+                && ExplorerNativeHooks.SetForegroundWindow(hwnd), window.Hide);
+        WindowParking.Park(window);
+    }
+
+    internal static void RelinquishForeground(IntPtr helper, IntPtr foreground, IntPtr target,
+        Func<IntPtr, bool> restore, Action hide)
+    {
+        if (helper == IntPtr.Zero || foreground != helper) return;
+        // If the original window disappeared or Windows refuses the handoff, hiding the
+        // still-active helper lets Windows choose the next foreground window.
+        if (target == IntPtr.Zero || target == helper || !restore(target)) hide();
     }
 }

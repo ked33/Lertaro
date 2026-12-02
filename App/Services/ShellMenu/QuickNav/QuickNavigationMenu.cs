@@ -29,6 +29,21 @@ public static class QuickNavigationMenu
     // their asynchronous submenu loads can race each other.
     private static ContextMenu? _activeContextMenu;
 
+    internal static bool ConsumeMiddleClick(bool insideApp, IntPtr foregroundAtPress)
+    {
+        var menu = _activeContextMenu;
+        var action = QuickNavMiddleClickActivation.Route(insideApp, menu?.IsOpen == true,
+            foregroundAtPress, MenuHelperWindow.HandleIfCreated);
+        if (action == QuickNavMiddleClickActivation.ClickAction.Dismiss)
+        {
+            menu!.IsOpen = false;
+            // Closed may follow a popup animation. Give Explorer the next click immediately.
+            if (ReferenceEquals(_activeContextMenu, menu) && menu.PlacementTarget is MenuHelperWindow helper)
+                MenuHelperWindow.Release(helper);
+        }
+        return action != QuickNavMiddleClickActivation.ClickAction.Trigger;
+    }
+
     public static void Show(int mouseX, int mouseY) => Show(mouseX, mouseY, null, null);
 
     internal static void Show(int mouseX, int mouseY, string? hoveredFolder, Func<bool>? isCurrentTrigger)
@@ -78,7 +93,17 @@ public static class QuickNavigationMenu
         var previous = _activeContextMenu;
         _activeContextMenu = null;
         if (previous != null && previous.IsOpen) previous.IsOpen = false;
-        ShowMenu(mouseX, mouseY, generation, trigger, path, contextDirectory, hoveredFolder, isCurrentTrigger);
+        try
+        {
+            ShowMenu(mouseX, mouseY, generation, trigger, path, contextDirectory, hoveredFolder, isCurrentTrigger);
+        }
+        finally
+        {
+            // The displaced popup's delayed Closed skips cleanup. If its replacement could
+            // not open (empty providers or a stale trigger), hand the foreground back here.
+            if (generation == _sessionGeneration && _activeContextMenu == null && previous?.PlacementTarget is MenuHelperWindow helper)
+                MenuHelperWindow.Release(helper);
+        }
     }
 
     private static async Task<IReadOnlyList<string>> CaptureOpenedFoldersAsync()
@@ -190,10 +215,7 @@ public static class QuickNavigationMenu
         };
 
         if (App.HookClient != null)
-        {
             App.HookClient.OnMouseClick += clickOutsideHandler;
-            App.HookClient.OnMouseMiddleClick += clickOutsideHandler;
-        }
 
         contextMenu.Closed += (s, e) =>
         {
@@ -201,10 +223,7 @@ public static class QuickNavigationMenu
                 _activeContextMenu = null;
 
             if (App.HookClient != null)
-            {
                 App.HookClient.OnMouseClick -= clickOutsideHandler;
-                App.HookClient.OnMouseMiddleClick -= clickOutsideHandler;
-            }
             // Parked, not closed: the anchor is one window for the process (see MenuHelperWindow), and
             // parking it is only right when no newer Show() has taken it over since this menu did -- the
             // same guard the cleanup below needs, for the same reason.

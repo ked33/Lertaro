@@ -16,6 +16,17 @@ internal static class QuickNavMiddleClickActivation
 
     internal readonly record struct Host(IntPtr Hwnd, string Process, string ClassName, bool IsDesktop, string? Path);
 
+    internal enum ClickAction { Ignore, Dismiss, Trigger }
+
+    internal static ClickAction Route(bool insideApp, bool menuIsOpen, IntPtr foregroundAtPress, IntPtr helper)
+    {
+        if (insideApp) return ClickAction.Ignore; // Menu rows handle their own middle-button release.
+        if (menuIsOpen) return ClickAction.Dismiss;
+        // Deactivation may close the popup before its hook message reaches the UI dispatcher.
+        if (helper != IntPtr.Zero && foregroundAtPress == helper) return ClickAction.Ignore;
+        return ClickAction.Trigger;
+    }
+
     // Only an Explorer file list is worth waiting on. Anything else keeps today's answer immediately,
     // so another program's middle click is never delayed.
     internal static bool ShouldWait(ClickTarget click) =>
