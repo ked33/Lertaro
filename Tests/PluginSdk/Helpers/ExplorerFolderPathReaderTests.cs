@@ -37,7 +37,8 @@ public sealed class ExplorerFolderPathReaderTests
     {
         public ShellItem Self { get; } = new(path, true);
         public string DisplayName { get; set; } = "";
-        public string GetDetailsOf(ShellItem item, int column) => DisplayName;
+        // Shell automation takes the item as a VARIANT. The caller holds it as object.
+        public string GetDetailsOf(object item, int column) => DisplayName;
     }
 
     public sealed class ShellItems(ShellItem item)
