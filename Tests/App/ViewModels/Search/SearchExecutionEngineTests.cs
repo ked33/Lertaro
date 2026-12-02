@@ -7,26 +7,26 @@ namespace Lertaro.App.Tests.ViewModels.Search;
 public sealed class SearchExecutionEngineTests
 {
     [TestMethod]
+    [DoNotParallelize] // This test occupies every permit of the process-wide provider gate.
     public async Task RunInstantProviderAsync_CancelledWaiterNeverCallsAnotherPlugin()
     {
-        using var entered = new CountdownEvent(4);
         using var release = new ManualResetEventSlim();
+        // Each call takes an available permit synchronously before it queues its plugin on the thread pool.
+        // The fifth call is waiting even if the runner has not scheduled all four callbacks yet.
         var active = Enumerable.Range(0, 4).Select(_ => SearchExecutionEngine.RunInstantProviderAsync(() =>
         {
-            entered.Signal();
-            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            release.Wait();
             return [];
         }, CancellationToken.None)).ToArray();
         try
         {
-            Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(5)));
             using var cancellation = new CancellationTokenSource();
             var called = false;
             var waiting = SearchExecutionEngine.RunInstantProviderAsync(() => { called = true; return []; }, cancellation.Token);
             Assert.IsFalse(waiting.IsCompleted);
             cancellation.Cancel();
 
-            await Assert.ThrowsAsync<OperationCanceledException>(() => waiting);
+            await Assert.ThrowsAsync<OperationCanceledException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(10)));
             Assert.IsFalse(called);
         }
         finally { release.Set(); await Task.WhenAll(active); }

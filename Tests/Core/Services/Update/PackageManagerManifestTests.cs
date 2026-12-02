@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 
 namespace Lertaro.Core.Tests.Services.Update;
@@ -176,6 +177,7 @@ public sealed class PackageManagerManifestTests : IDisposable
         var trace = Path.Combine(_root, "calls.json");
         File.WriteAllText(script, """
             param($ManifestPath, $TracePath, $Operation, $Command, $GlobalInstall, $Admin, $Succeeds, $MissingRegistration, $InstallPath, $EmptyLocation, $RegistrationAccessDenied)
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
             $ErrorActionPreference = 'Stop'
             $global = $GlobalInstall -eq 'true'
             $cmd = $Command
@@ -217,7 +219,8 @@ public sealed class PackageManagerManifestTests : IDisposable
         var start = new ProcessStartInfo("pwsh.exe")
         {
             UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true
+            RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
         };
         string[] arguments = ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", script,
             "-ManifestPath", FindManifest(), "-TracePath", trace, "-Operation", operation, "-Command", command,

@@ -147,7 +147,8 @@ public sealed class AnimationControlTests
         try
         {
             Enable();
-            AnimationSettings.Instance.SetWindowVisibility(true);
+            // A detached theme can live on a different dispatcher from the window publishing visibility.
+            Sta(() => AnimationSettings.Instance.SetWindowVisibility(true));
             Pump();
             Assert.IsTrue(((RotateTransform)visual.RenderTransform).HasAnimatedProperties);
             Motion.SetIsBackgroundActive(root, false);

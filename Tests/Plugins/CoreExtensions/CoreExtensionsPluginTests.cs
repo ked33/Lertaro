@@ -123,7 +123,7 @@ public sealed class CoreExtensionsPluginTests
             builtInGroup.SubFields!.Select(field => field.Key).ToList());
         Assert.AreEqual(ConfigFieldType.Array, customList.FieldType);
         Assert.IsNotNull(customList.SubFields);
-        CollectionAssert.AreEquivalent(new[] { "Enabled", "Keyword", "Label", "Rule", "ShowAsRow", "Icon" }, customList.SubFields!.Select(field => field.Key).ToList());
+        CollectionAssert.AreEquivalent(new[] { "Enabled", "Keyword", "Label", "Hotkey", "Rule", "ShowAsRow", "Icon" }, customList.SubFields!.Select(field => field.Key).ToList());
         var enabled = customList.SubFields!.Single(field => field.Key == "Enabled");
         Assert.AreEqual(ConfigFieldType.Boolean, enabled.FieldType);
         Assert.IsTrue((bool)enabled.DefaultValue!);

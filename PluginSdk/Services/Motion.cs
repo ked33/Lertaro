@@ -74,7 +74,18 @@ public static class Motion
             PropertyChangedEventManager.RemoveHandler(AnimationSettings.Instance, PolicyChanged, string.Empty);
         }
 
-        private void PolicyChanged(object? sender, PropertyChangedEventArgs e) => Apply(false);
+        private void PolicyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            // The shared policy raises on its caller. A theme visual can belong to another UI dispatcher.
+            var dispatcher = _element.Dispatcher;
+            if (dispatcher.CheckAccess())
+                Apply(false);
+            else if (!dispatcher.HasShutdownStarted)
+                _ = dispatcher.InvokeAsync(() =>
+                {
+                    if (_subscribed) Apply(false);
+                });
+        }
 
         private void Stop()
         {

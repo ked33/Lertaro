@@ -80,7 +80,7 @@ internal static class QuickNavigationHookHandlers
         {
             Logger.Log($"[QuickNavigation] Hover capture failed: {ex.Message}", LogLevel.Debug);
         }
-        dispatcher.BeginInvoke(() => QuickNavigationMenu.Show(x, y, hoveredFolder, isCurrent));
+        _ = dispatcher.BeginInvoke(() => QuickNavigationMenu.Show(x, y, hoveredFolder, isCurrent));
     }
 
     private static QuickNavMiddleClickActivation.Host? ResolveMiddleClickHost(QuickNavMiddleClickActivation.Host before, int x, int y)

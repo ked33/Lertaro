@@ -21,8 +21,11 @@ foreach ($name in $files) {
     }
 }
 
+$previousEncoding = [Console]::OutputEncoding
 Push-Location -LiteralPath $repository
 try {
+    # PowerShell decodes native stdout with the console encoding, including when Git is piped.
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
     $commit = git rev-parse --verify "refs/tags/$Tag^{commit}"
     if ($LASTEXITCODE -ne 0) { throw "Release tag not found: $Tag" }
     $headCommit = git rev-parse --verify HEAD
@@ -33,7 +36,10 @@ try {
     $range = if ($LASTEXITCODE -eq 0 -and $previous) { "$previous..$Tag" } else { $Tag }
     $commits = @(git -c core.quotepath=false log --encoding=UTF-8 --pretty=format:'* %s (%h)' --no-merges $range)
     if ($LASTEXITCODE -ne 0) { throw "Could not read changelog for $Tag." }
-} finally { Pop-Location }
+} finally {
+    [Console]::OutputEncoding = $previousEncoding
+    Pop-Location
+}
 
 $trustSource = Join-Path $repository 'Core/Services/Update/UpdatePackage.cs'
 $source = [IO.File]::ReadAllText($trustSource)
