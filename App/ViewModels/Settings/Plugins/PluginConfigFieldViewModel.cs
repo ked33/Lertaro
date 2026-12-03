@@ -140,6 +140,7 @@ public class PluginConfigFieldViewModel : ViewModelBase
     /// PluginConfigFieldLoadSupport.HasLoadedChildren for why the Children getter cannot answer this).
     /// </summary>
     internal bool HasLoadedChildren => _loadSupport.HasLoadedChildren;
+    internal bool HasLoadedArrayItems => _loadSupport.HasLoadedArrayItems;
 
     /// <summary>
     /// Discards staged edits and drops the rows. Used by Cancel (and any rollback), where the staged

@@ -56,6 +56,8 @@ public class SettingsViewModel : ViewModelBase
     public ThemeSettingsViewModel Appearance => _deferred.Appearance;
     public HistorySettingsViewModel History => _deferred.History;
     public RecentFoldersSettingsViewModel RecentFolders => _deferred.RecentFolders;
+    internal RecentFoldersSettingsViewModel? ExistingRecentFolders => _deferred.ExistingRecentFolders;
+    internal ThemeSettingsViewModel? ExistingAppearance => _deferred.ExistingAppearance;
 
     // The Quick Panel page is nudged from here rather than subscribing itself: its labels are built in
     // code (the kind dropdown's options, a plugin tab's name) instead of bound through the XAML

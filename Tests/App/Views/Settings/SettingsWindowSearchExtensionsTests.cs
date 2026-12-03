@@ -7,8 +7,35 @@ using Lertaro.PluginSdk.Abstractions;
 namespace Lertaro.App.Tests.Views.Settings;
 
 [TestClass]
+[DoNotParallelize]
 public sealed class SettingsWindowSearchExtensionsTests
 {
+    [TestMethod]
+    [DataRow("Alt+D1", "Alt+1")]
+    [DataRow("alt + 1", "alt+1")]
+    [DataRow("CONTROL + D2", "Ctrl+2")]
+    [DataRow("Windows+Shift+D3", "Win+Shift+3")]
+    [DataRow("Alt+NumPad1", "Alt+NumPad1")]
+    [DataRow(@"C:\Tools\D1\folder", @"C:\Tools\D1\folder")]
+    public void NormalizeSearchText_RecognizesRecordedHotkeysWithoutChangingPaths(string value, string expected) =>
+        Assert.AreEqual(expected, SettingsWindowSearchExtensions.NormalizeSearchText(value));
+
+    [TestMethod]
+    public void RankSearchResults_SearchesBreadcrumbsAndValuesWithLiteralMatchesFirst()
+    {
+        var value = new SettingsSearchResultItem("Shortcut", "Plugins › Filters", "Plugins", null,
+            SearchText: "lnk\nAlt+1\n*.lnk");
+        var description = new SettingsSearchResultItem("Editor", "General › Layout", "General", null,
+            SearchText: "Changes the visible row count");
+        var entries = new[] { description, value };
+
+        Assert.AreSame(value, SettingsWindowSearchExtensions.RankSearchResults("ALT + 1", entries)[0]);
+        Assert.AreSame(description, SettingsWindowSearchExtensions.RankSearchResults("visible row", entries)[0]);
+        Assert.AreSame(value, SettingsWindowSearchExtensions.RankSearchResults("*.lnk", entries)[0]);
+        Assert.IsEmpty(SettingsWindowSearchExtensions.RankSearchResults("   ", entries));
+        Assert.AreSame(value, SettingsWindowSearchExtensions.RankSearchResults("Filters", [value with { SearchText = string.Empty }])[0]);
+    }
+
     [TestMethod]
     public void RankSearchResults_PlacesHigherQualityMatchesFirst()
     {

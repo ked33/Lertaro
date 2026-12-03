@@ -44,7 +44,8 @@ internal static class SettingsWindowSearchActivationHelper
 
                 if (reveal.ListElementName.Length == 0)
                 {
-                    if (FindDescendantByDataContext(page, reveal.GroupItem) is not { } found) return;
+                    var targetContext = reveal.ResolveTarget?.Invoke() ?? reveal.GroupItem;
+                    if (FindDescendantByDataContext(page, targetContext) is not { } found) return;
                     found.BringIntoView();
                     SettingsSearchHighlight.Show(found);
                     return;

@@ -188,7 +188,7 @@ public class SearchExecutionViewModel : ViewModelBase, IDisposable
         // user mid-filter must not be bounced to 全部 because the list was refreshed under them.
         // A HIDDEN bar is the exception: keeping a filter it applied would leave the user no control to clear
         // it, so hiding the bar puts it back on 全部.
-        var keep = ShowCategoryBar
+        var keep = _showCategoryBar
             ? rebuilt.FirstOrDefault(row => row.Id == _selectedCategory.Id) ?? rebuilt[0]
             : rebuilt[0];
         _categories = rebuilt;
@@ -198,6 +198,8 @@ public class SearchExecutionViewModel : ViewModelBase, IDisposable
             _selectedCategory = keep;
             OnPropertyChanged(nameof(SelectedCategory));
         }
+        OnPropertyChanged(nameof(ShowCategoryBar));
+        OnPropertyChanged(nameof(CategoryBarVisibility));
     }
 
     private static IReadOnlyList<SidebarFilterItem> BuildCategoryTabs()
@@ -252,13 +254,13 @@ public class SearchExecutionViewModel : ViewModelBase, IDisposable
         }
     }
 
-    // Whether the type filter bar is shown at all -- Settings → Quick Search Window. Re-read with the rows
-    // (see RebuildCategories), because that is the pass an edit made while this window is open reaches.
+    // The setting and at least one available type are both required. Sharing this effective state with
+    // keyboard cycling keeps an All-only bar from reserving either layout space or a shortcut.
     private bool _showCategoryBar = true;
 
     public bool ShowCategoryBar
     {
-        get => _showCategoryBar;
+        get => _showCategoryBar && _categories.Count > 1;
         private set
         {
             if (SetProperty(ref _showCategoryBar, value))
@@ -271,7 +273,7 @@ public class SearchExecutionViewModel : ViewModelBase, IDisposable
     /// visibility is left alone -- the results, the separator and the launch panel all read it.
     /// </summary>
     public Visibility CategoryBarVisibility
-        => _showCategoryBar ? _resultsPanelVisibility : Visibility.Collapsed;
+        => ShowCategoryBar ? _resultsPanelVisibility : Visibility.Collapsed;
 
     public Visibility ResultsSeparatorVisibility
     {

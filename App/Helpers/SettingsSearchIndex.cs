@@ -255,7 +255,8 @@ public sealed record SettingsSearchResultItem(
     string Section,
     Action<SettingsViewModel>? Activate,
     string? TargetElementName = null,
-    SettingsSearchDynamicReveal? Reveal = null);
+    SettingsSearchDynamicReveal? Reveal = null,
+    string SearchText = "");
 
 // Locates a runtime list item that has no named XAML element of its own (unlike TargetElementName):
 // ListElementName is the x:Name of the outer ItemsControl (e.g. "PluginsList",
@@ -263,4 +264,5 @@ public sealed record SettingsSearchResultItem(
 // container ItemContainerGenerator.ContainerFromItem locates; ChildItem, when set, narrows further to
 // one row within that group's own visual tree (found by walking for a descendant whose DataContext is
 // this instance) -- left null to reveal the whole group instead of one specific row inside it.
-public sealed record SettingsSearchDynamicReveal(string ListElementName, object GroupItem, object? ChildItem = null);
+public sealed record SettingsSearchDynamicReveal(string ListElementName, object GroupItem, object? ChildItem = null,
+    Func<object?>? ResolveTarget = null);

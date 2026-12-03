@@ -127,6 +127,12 @@ public partial class SettingsWindow : Window
         // window loses focus -- close it explicitly instead of leaving a stale flyout floating over
         // whatever the user alt-tabbed to.
         Deactivated += (_, _) => this.CloseSearchPopup();
+        // Returning from an editor starts a fresh search over its current, possibly unsaved values.
+        TxtSettingsSearch.GotKeyboardFocus += (_, _) =>
+        {
+            this.CloseSearchPopup();
+            this.OnSettingsSearchTextChanged();
+        };
     }
 
     // Called on first Loaded, and again by AppWindowManager whenever an already-open (cached, just
