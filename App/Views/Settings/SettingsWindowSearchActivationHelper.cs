@@ -66,7 +66,7 @@ internal static class SettingsWindowSearchActivationHelper
                             || !list.IsVisible || !list.Items.Contains(reveal.GroupItem))
                             return;
 
-                        if (list is ListBox listBox)
+                        if (list is System.Windows.Controls.ListBox listBox)
                         {
                             // A virtualized offscreen row has no visual to find yet. Realize only its viewport;
                             // one layout pass after ScrollIntoView is enough, with no polling or full-list walk.
