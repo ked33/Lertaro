@@ -33,7 +33,8 @@ public sealed class SettingsWindowSearchExtensionsTests
         Assert.AreSame(description, SettingsWindowSearchExtensions.RankSearchResults("visible row", entries)[0]);
         Assert.AreSame(value, SettingsWindowSearchExtensions.RankSearchResults("*.lnk", entries)[0]);
         Assert.IsEmpty(SettingsWindowSearchExtensions.RankSearchResults("   ", entries));
-        Assert.AreSame(value, SettingsWindowSearchExtensions.RankSearchResults("Filters", [value with { SearchText = string.Empty }])[0]);
+        var breadcrumbOnly = value with { SearchText = string.Empty };
+        Assert.AreSame(breadcrumbOnly, SettingsWindowSearchExtensions.RankSearchResults("Filters", [breadcrumbOnly])[0]);
     }
 
     [TestMethod]

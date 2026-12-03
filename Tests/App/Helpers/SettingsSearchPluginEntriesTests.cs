@@ -54,7 +54,8 @@ public sealed class SettingsSearchPluginEntriesTests
         var results = SettingsWindowSearchExtensions.RankSearchResults("alt + 1", entries);
 
         Assert.Contains(entries.Single(entry => entry.Label == "Hotkey · Alt+1"), results);
-        Assert.Contains("Alt+D1", StoredFilters());
+        using var stored = JsonDocument.Parse(StoredFilters());
+        Assert.AreEqual("Alt+D1", stored.RootElement[0].GetProperty("Hotkey").GetString());
         Assert.IsFalse(array.HasLoadedArrayItems);
         Assert.IsFalse(plugin.HasPendingConfigEdits);
     }

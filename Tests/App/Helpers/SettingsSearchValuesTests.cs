@@ -19,11 +19,11 @@ public sealed class SettingsSearchValuesTests
         {
             vm.FileManager.Path = @"C:\Tools\Manager.exe";
             vm.FileManager.Parameter = "/open {path}";
-            vm.InlineSearchWindowMaxRows = 17;
+            vm.InlineSearchWindowMaxRows = 7;
 
             Assert.AreEqual(@"C:\Tools\Manager.exe", SettingsSearchValues.GeneralText("General_DefaultFileManagerPath", vm));
             Assert.AreEqual("/open {path}", SettingsSearchValues.GeneralText("General_DefaultFileManagerParameter", vm));
-            Assert.AreEqual("17", SettingsSearchValues.GeneralText("General_InlineSearchWindowMaxRows", vm));
+            Assert.AreEqual("7", SettingsSearchValues.GeneralText("General_InlineSearchWindowMaxRows", vm));
 
             vm.FileManager.Path = @"C:\Tools\Other.exe";
             Assert.AreEqual(@"C:\Tools\Other.exe", SettingsSearchValues.GeneralText("General_DefaultFileManagerPath", vm));
