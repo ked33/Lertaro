@@ -113,6 +113,7 @@ public partial class SettingsWindow : Window
         };
         Closed += async (_, _) =>
         {
+            this.CloseSearchPopup();
             _pagePrewarmer.Stop();
             vm.Cleanup();
             // Release cached bitmaps, and let the trimmer hand the working set back later: trimming here
@@ -133,6 +134,14 @@ public partial class SettingsWindow : Window
             this.CloseSearchPopup();
             this.OnSettingsSearchTextChanged();
         };
+        void SearchFocusLost(object sender, KeyboardFocusChangedEventArgs args) => Dispatcher.BeginInvoke(new Action(() =>
+        {
+            // A click inside the popup must reach MouseUp before search rows are released.
+            if (!TxtSettingsSearch.IsKeyboardFocusWithin && !LstSearchResults.IsKeyboardFocusWithin)
+                this.CloseSearchPopup();
+        }), System.Windows.Threading.DispatcherPriority.Background);
+        TxtSettingsSearch.LostKeyboardFocus += SearchFocusLost;
+        LstSearchResults.LostKeyboardFocus += SearchFocusLost;
     }
 
     // Called on first Loaded, and again by AppWindowManager whenever an already-open (cached, just
@@ -290,8 +299,8 @@ public partial class SettingsWindow : Window
 
     private void ApplySelectedSection(string tag)
     {
-        // Covers navigating via the sidebar directly while a search popup happens to be open (typed a
-        // query, then clicked a section instead of a result) -- clearing the text closes the popup too.
+        // Navigation ends the value snapshot as well as canceling any pending query.
+        this.CloseSearchPopup();
         TxtSettingsSearch.Text = string.Empty;
 
         // Only ever touches the page being left (already built, cheap to hide) and the page being

@@ -143,6 +143,44 @@ public sealed class PluginConfigFieldViewModelTests
     }
 
     [TestMethod]
+    public void SearchValue_UsesCurrentSchemaGetterUntilEditorHasAStagedValue()
+    {
+        var reads = 0;
+        var field = Field(ConfigFieldType.Text, "schema-default");
+        field.GetValue = () => ++reads == 1 ? "first" : "second";
+        var vm = new PluginConfigFieldViewModel("plugin", field, new UserSettings());
+
+        Assert.AreEqual("first", vm.SearchValue);
+        Assert.AreEqual("second", vm.SearchValue);
+        vm.Value = "staged";
+        Assert.AreEqual("staged", vm.SearchValue);
+        Assert.AreEqual(2, reads);
+    }
+
+    [TestMethod]
+    public void SearchValue_NullGetter_UsesSchemaDefault()
+    {
+        var field = Field(ConfigFieldType.Text, "schema-default");
+        field.GetValue = () => null;
+
+        Assert.AreEqual("schema-default", new PluginConfigFieldViewModel("plugin", field, new UserSettings()).SearchValue);
+    }
+
+    [TestMethod]
+    public void SearchValue_CallbackChild_UsesDefaultWithoutInvokingGetterOrCallback()
+    {
+        var field = Field(ConfigFieldType.Text, "schema-default");
+        var getterCalls = 0;
+        var changeCalls = 0;
+        field.GetValue = () => { getterCalls++; return "getter-value"; };
+        var vm = new PluginConfigFieldViewModel("plugin", field, new UserSettings(), () => changeCalls++);
+
+        Assert.AreEqual("schema-default", vm.SearchValue);
+        Assert.AreEqual(0, getterCalls);
+        Assert.AreEqual(0, changeCalls);
+    }
+
+    [TestMethod]
     public void Value_StringListGet_JoinsListWithCrLf()
     {
         var vm = new PluginConfigFieldViewModel("plugin", Field(ConfigFieldType.StringList, new List<string>()), new UserSettings(), () => { })

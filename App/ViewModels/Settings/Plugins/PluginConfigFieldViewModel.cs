@@ -212,28 +212,26 @@ public class PluginConfigFieldViewModel : ViewModelBase
     /// <summary>Copies the selected array item, for entries that differ in one field.</summary>
     public ICommand DuplicateCommand { get; }
 
+    // Search walks JSON containers incrementally without populating the editor's unpacked value cache.
+    internal object? SearchValue => _localValueStore ?? ReadInitialValue();
+
+    private object? ReadInitialValue()
+    {
+        if (IsGroup || IsCustomControl) return null;
+        if (_onValueChanged != null) return SchemaField.DefaultValue;
+        return SchemaField.GetValue != null
+            ? SchemaField.GetValue() ?? SchemaField.DefaultValue
+            : Settings.GetPluginSetting(PluginId, SchemaField.Key, SchemaField.DefaultValue);
+    }
+
     public object? LocalValueStore
     {
         get
         {
             if (_localValueStore == null)
             {
-                if (IsGroup || IsCustomControl)
-                {
-                    _localValueStore = null;
-                }
-                else if (_onValueChanged != null)
-                {
-                    _localValueStore = SchemaField.DefaultValue;
-                }
-                else if (SchemaField.GetValue != null)
-                {
-                    _localValueStore = ConfigValueHelper.UnpackValue(SchemaField.GetValue() ?? SchemaField.DefaultValue);
-                }
-                else
-                {
-                    _localValueStore = ConfigValueHelper.UnpackValue(Settings.GetPluginSetting(PluginId, SchemaField.Key, SchemaField.DefaultValue));
-                }
+                var initialValue = ReadInitialValue();
+                _localValueStore = _onValueChanged != null ? initialValue : ConfigValueHelper.UnpackValue(initialValue);
             }
             return _localValueStore;
         }

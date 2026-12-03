@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Globalization;
+using System.Text.Json;
 using Lertaro.App.Services;
 using Lertaro.App.ViewModels.Settings;
 using Lertaro.App.ViewModels.Settings.Plugins;
@@ -16,7 +17,7 @@ internal static class SettingsSearchPluginEntries
 
     internal static string Text(PluginConfigFieldViewModel field, bool sensitive = false) => string.Join('\n',
         field.SchemaField.Key, field.Description,
-        !sensitive && field.IsSimpleField && !field.IsButton ? ValueText(field.SchemaField, field.Value) : string.Empty,
+        !sensitive && field.IsSimpleField && !field.IsButton ? ValueText(field.SchemaField, field.SearchValue) : string.Empty,
         string.Join('\n', field.ChoiceItems.Select(option => option.Value + "\n" + option.Label)));
 
     internal static string ValueText(PluginConfigField schema, object? value)
@@ -45,68 +46,76 @@ internal static class SettingsSearchPluginEntries
         || key.Equals("pin", StringComparison.OrdinalIgnoreCase)
         || key.EndsWith("Pin", StringComparison.Ordinal);
 
-    internal static void Append(List<SettingsSearchResultItem> results, PluginInfoViewModel plugin, string breadcrumb)
+    internal static void Append(List<SettingsSearchResultItem> results, PluginInfoViewModel plugin, string breadcrumb) =>
+        results.AddRange(Enumerate(plugin, breadcrumb));
+
+    internal static IEnumerable<SettingsSearchResultItem> Enumerate(PluginInfoViewModel plugin, string breadcrumb)
     {
         foreach (var field in plugin.ConfigFields)
-            Visit(field, [], breadcrumb);
+            foreach (var entry in Visit(field, [], breadcrumb))
+                yield return entry;
 
-        void Visit(PluginConfigFieldViewModel field, Step[] parents, string parentBreadcrumb)
+        IEnumerable<SettingsSearchResultItem> Visit(PluginConfigFieldViewModel field, Step[] parents, string parentBreadcrumb)
         {
-            if (IsSensitive(field.SchemaField.Key)) return;
+            if (IsSensitive(field.SchemaField.Key)) yield break;
             var path = parents.Append(new Step(field.SchemaField.Key)).ToArray();
             if (field.IsArray)
-                Walk(field.SchemaField, field.LocalValueStore, field, path, parentBreadcrumb, addSelf: false);
+            {
+                foreach (var entry in Walk(field.SchemaField, null, field, path, parentBreadcrumb, addSelf: false))
+                    yield return entry;
+            }
             else
                 foreach (var child in field.Children)
-                    Visit(child, path, parentBreadcrumb + " › " + field.Label);
+                    foreach (var entry in Visit(child, path, parentBreadcrumb + " › " + field.Label))
+                        yield return entry;
         }
 
-        void Walk(PluginConfigField schema, object? raw, PluginConfigFieldViewModel? live,
+        IEnumerable<SettingsSearchResultItem> Walk(PluginConfigField schema, object? raw, PluginConfigFieldViewModel? live,
             Step[] path, string parentBreadcrumb, bool addSelf)
         {
-            if (IsSensitive(schema.Key) && schema.SubFields is { Count: > 0 }) return;
+            if (IsSensitive(schema.Key) && schema.SubFields is { Count: > 0 }) yield break;
             var label = Translate(schema.LabelKey);
             if (string.IsNullOrWhiteSpace(label)) label = schema.Key;
-            var value = ConfigValueHelper.UnpackValue(live?.LocalValueStore ?? raw ?? schema.DefaultValue);
             if (schema.FieldType == ConfigFieldType.Array)
             {
                 var loaded = live?.HasLoadedArrayItems == true ? live.ArrayItems : null;
-                var rows = loaded != null
-                    ? loaded.Select(row => row.GetValue())
-                    : (value as IEnumerable)?.Cast<object?>() ?? [];
+                var rows = loaded?.Cast<object?>()
+                    ?? ArrayValues(UnwrapNull(live?.SearchValue) ?? UnwrapNull(raw) ?? schema.DefaultValue);
                 var index = 0;
                 foreach (var rawRow in rows)
                 {
-                    var row = loaded?[index];
-                    var rowValue = ConfigValueHelper.UnpackValue(rawRow);
+                    var row = rawRow as PluginConfigArrayItemViewModel;
+                    var rowValue = row == null ? rawRow : row.SimpleValueViewModel?.SearchValue;
                     var rowPath = path[..^1].Append(new Step(schema.Key, index)).ToArray();
-                    var rowTitle = RowTitle(schema, rowValue, index);
+                    var rowTitle = RowTitle(schema, rowValue, row, index);
                     var rowBreadcrumb = parentBreadcrumb + " › " + label + " › " + rowTitle;
                     if (schema.SubFields is { Count: > 0 })
                     {
-                        var values = rowValue as IDictionary;
                         foreach (var child in schema.SubFields)
-                            Walk(child, values?[child.Key], row?.Children.FirstOrDefault(f => f.SchemaField.Key == child.Key),
-                                rowPath.Append(new Step(child.Key)).ToArray(), rowBreadcrumb, addSelf: true);
+                            foreach (var entry in Walk(child, ChildValue(rowValue, child.Key), row?.Children.FirstOrDefault(f => f.SchemaField.Key == child.Key),
+                                rowPath.Append(new Step(child.Key)).ToArray(), rowBreadcrumb, addSelf: true))
+                                yield return entry;
                     }
                     else
                     {
-                        Add(label, rowBreadcrumb, ValueText(schema, rowValue), rowPath, schema);
+                        yield return Create(label, rowBreadcrumb, ValueText(schema, rowValue), rowPath, schema);
                     }
                     index++;
                 }
-                return;
+                yield break;
             }
+            var value = UnwrapNull(live?.SearchValue) ?? UnwrapNull(raw) ?? schema.DefaultValue;
             if (addSelf)
-                Add(label, parentBreadcrumb, ValueText(schema, schema.SubFields is { Count: > 0 } ? null : value), path, schema);
-            if (schema.SubFields is not { Count: > 0 }) return;
-            var children = value as IDictionary;
+                yield return Create(label, parentBreadcrumb, ValueText(schema, schema.SubFields is { Count: > 0 } ? null : value), path, schema);
+            if (schema.SubFields is not { Count: > 0 }) yield break;
             foreach (var child in schema.SubFields)
-                Walk(child, children?[child.Key], live?.Children.FirstOrDefault(f => f.SchemaField.Key == child.Key),
-                    path.Append(new Step(child.Key)).ToArray(), parentBreadcrumb + " › " + label, addSelf: true);
+                foreach (var entry in Walk(child, ChildValue(value, child.Key),
+                    live?.HasLoadedChildren == true ? live.Children.FirstOrDefault(f => f.SchemaField.Key == child.Key) : null,
+                    path.Append(new Step(child.Key)).ToArray(), parentBreadcrumb + " › " + label, addSelf: true))
+                    yield return entry;
         }
 
-        void Add(string label, string parentBreadcrumb, string value, Step[] path, PluginConfigField schema)
+        SettingsSearchResultItem Create(string label, string parentBreadcrumb, string value, Step[] path, PluginConfigField schema)
         {
             object? target = null;
             void Activate(SettingsViewModel settings)
@@ -121,9 +130,9 @@ internal static class SettingsSearchPluginEntries
             var displayValue = value.Split('\n', 2)[0].Trim();
             if (displayValue.Length > 100) displayValue = displayValue[..100] + "…";
             var caption = displayValue.Length == 0 ? label : $"{label} · {displayValue}";
-            results.Add(new SettingsSearchResultItem(caption, parentBreadcrumb, "Plugins", Activate,
+            return new SettingsSearchResultItem(caption, parentBreadcrumb, "Plugins", Activate,
                 Reveal: new SettingsSearchDynamicReveal(string.Empty, plugin, ResolveTarget: () => target),
-                SearchText: string.Join('\n', schema.Key, Translate(schema.DescriptionKey), value)));
+                SearchText: string.Join('\n', schema.Key, Translate(schema.DescriptionKey), value));
         }
     }
 
@@ -159,13 +168,43 @@ internal static class SettingsSearchPluginEntries
         return target;
     }
 
-    private static string RowTitle(PluginConfigField schema, object? value, int index)
+    private static string RowTitle(PluginConfigField schema, object? value, PluginConfigArrayItemViewModel? row, int index)
     {
-        if (value is IDictionary values && schema.SubFields != null)
+        if (schema.SubFields != null)
             foreach (var child in schema.SubFields.Where(child => child.FieldType == ConfigFieldType.Text && !IsSensitive(child.Key)))
-                if (values[child.Key] is string text && !string.IsNullOrWhiteSpace(text))
+            {
+                var title = row == null ? ChildValue(value, child.Key)
+                    : row.Children.FirstOrDefault(field => field.SchemaField.Key == child.Key)?.SearchValue;
+                var text = title is JsonElement { ValueKind: JsonValueKind.String } json ? json.GetString() : title as string;
+                if (!string.IsNullOrWhiteSpace(text))
                     return text.Length <= 60 ? text : text[..60] + "…";
+            }
         return (index + 1).ToString(CultureInfo.CurrentCulture);
+    }
+
+    private static IEnumerable<object?> ArrayValues(object? value)
+    {
+        if (value is JsonElement { ValueKind: JsonValueKind.Array } json)
+        {
+            foreach (var row in json.EnumerateArray()) yield return row;
+        }
+        else if (value is IEnumerable values)
+            foreach (var row in values) yield return row;
+    }
+
+    private static object? UnwrapNull(object? value) =>
+        value is JsonElement { ValueKind: JsonValueKind.Null or JsonValueKind.Undefined } ? null : value;
+
+    private static object? ChildValue(object? value, string key)
+    {
+        if (value is IDictionary values) return values[key];
+        if (value is JsonElement { ValueKind: JsonValueKind.Object } json)
+        {
+            if (json.TryGetProperty(key, out var child)) return child;
+            foreach (var property in json.EnumerateObject())
+                if (property.Name.Equals(key, StringComparison.OrdinalIgnoreCase)) return property.Value;
+        }
+        return null;
     }
 
     private static string Translate(string? key) => string.IsNullOrEmpty(key) ? string.Empty

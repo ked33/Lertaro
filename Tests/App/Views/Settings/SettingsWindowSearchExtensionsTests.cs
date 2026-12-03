@@ -53,6 +53,30 @@ public sealed class SettingsWindowSearchExtensionsTests
     }
 
     [TestMethod]
+    public void RankSearchResults_LiteralTitleOutranksLongValuesWithoutDroppingMatches()
+    {
+        var values = new SettingsSearchResultItem("Locations", "General", "General", null,
+            SearchText: string.Join('\n', Enumerable.Repeat(@"C:\Tools\target", 2000)));
+        var title = new SettingsSearchResultItem("target", "General", "General", null);
+        var results = SettingsWindowSearchExtensions.RankSearchResults("target", [values, title]);
+        CollectionAssert.AreEqual(new[] { title, values }, results);
+    }
+
+    [TestMethod]
+    public void RankSearchResults_CanceledQueryDoesNotReadCandidates()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        IEnumerable<SettingsSearchResultItem> Entries()
+        {
+            Assert.Fail("Canceled queries must not traverse the snapshot.");
+            yield break;
+        }
+        Assert.ThrowsExactly<OperationCanceledException>(() =>
+            SettingsWindowSearchExtensions.RankSearchResults("target", Entries(), cancellation.Token));
+    }
+
+    [TestMethod]
     public void BuildAllEntries_IncludesPluginConfigFields()
     {
         var settings = new UserSettings();
@@ -246,6 +270,7 @@ public sealed class SettingsWindowSearchExtensionsTests
         var componentItem = results.FirstOrDefault(r => r.Label == "MyComponent");
 
         Assert.IsNotNull(componentItem);
+        Assert.AreEqual("PluginDetailsCard/ComponentList", componentItem.Reveal?.ListElementName);
         componentItem.Activate?.Invoke(settingsVm);
 
         Assert.AreEqual(pluginVm, settingsVm.Plugins.SelectedPlugin);

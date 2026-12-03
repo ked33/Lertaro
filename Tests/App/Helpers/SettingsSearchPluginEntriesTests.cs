@@ -102,6 +102,7 @@ public sealed class SettingsSearchPluginEntriesTests
 
         Assert.IsNotNull(entries.SingleOrDefault(entry => entry.Label == "Hotkey · Alt+2"));
         Assert.IsNotNull(entries.SingleOrDefault(entry => entry.Label == "Rule · *.ps1"));
+        Assert.IsTrue(entries.All(entry => entry.SectionLabel.EndsWith(" › scripts", StringComparison.Ordinal)));
         Assert.IsFalse(entries.Any(entry => entry.SearchText.Contains("*.lnk", StringComparison.Ordinal)));
         Assert.AreSame(row, array.ArrayItems[0]);
         Assert.IsTrue(array.IsDirty);
@@ -246,6 +247,84 @@ public sealed class SettingsSearchPluginEntriesTests
         Assert.HasCount(1, SettingsWindowSearchExtensions.RankSearchResults("Launchers", entries));
         Assert.IsFalse(array.HasLoadedArrayItems);
         Assert.IsFalse(array.IsDirty);
+    }
+
+    [TestMethod]
+    public void Enumerate_LargeArray_ReadsOnlyRowsNeededForTheNextResult()
+    {
+        var rowsRead = 0;
+        IEnumerable<object> Rows()
+        {
+            for (var index = 0; index < 10_000; index++)
+            {
+                rowsRead++;
+                yield return Row("row " + index, "Alt+D1", "*.lnk");
+            }
+        }
+        var array = new PluginConfigFieldViewModel(PluginId, new PluginConfigField
+        {
+            Key = "Filters", LabelKey = "Filters", FieldType = ConfigFieldType.Array,
+            DefaultValue = Rows(),
+            SubFields = [new() { Key = "Hotkey", LabelKey = "Hotkey", FieldType = ConfigFieldType.Hotkey }]
+        }, _settings);
+        var entries = SettingsSearchPluginEntries.Enumerate(Plugin([array]), "Plugins");
+        Assert.AreEqual(0, rowsRead);
+
+        using var iterator = entries.GetEnumerator();
+        Assert.IsTrue(iterator.MoveNext());
+        Assert.AreEqual("Hotkey · Alt+1", iterator.Current.Label);
+        Assert.AreEqual(1, rowsRead);
+        Assert.IsTrue(iterator.MoveNext());
+        Assert.AreEqual(2, rowsRead);
+        Assert.IsFalse(array.HasLoadedArrayItems);
+    }
+
+    [TestMethod]
+    public void Enumerate_LargeJsonArray_LeavesRawValuesAndEditorsUnmaterialized()
+    {
+        var (plugin, _, array) = CreateFilters(Enumerable.Range(0, 10_000)
+            .Select(index => Row("row " + index, "Alt+D1", "*.lnk")).ToArray());
+        var raw = _settings.PluginSettings[PluginId]["Filters"];
+        Assert.IsInstanceOfType<JsonElement>(raw);
+
+        using var iterator = SettingsSearchPluginEntries.Enumerate(plugin, "Plugins").GetEnumerator();
+        Assert.IsTrue(iterator.MoveNext());
+        Assert.AreEqual("Keyword · row 0", iterator.Current.Label);
+        Assert.IsTrue(iterator.MoveNext());
+        Assert.AreEqual("Hotkey · Alt+1", iterator.Current.Label);
+        Assert.AreSame(raw, array.SearchValue);
+        Assert.IsFalse(array.HasLoadedArrayItems);
+        Assert.IsFalse(plugin.HasPendingConfigEdits);
+    }
+
+    [TestMethod]
+    public void Enumerate_NestedJsonContainers_ReadsValuesAndCaseInsensitiveKeys()
+    {
+        var raw = JsonSerializer.SerializeToElement(new[]
+        {
+            new { name = "Nested row", options = new { hotkey = "Alt+D1", paths = new[] { @"D:\Scripts" }, empty = (string?)null } }
+        });
+        var array = new PluginConfigFieldViewModel(PluginId, new PluginConfigField
+        {
+            Key = "Nested", LabelKey = "Nested", FieldType = ConfigFieldType.Array, DefaultValue = raw,
+            SubFields = [
+                new() { Key = "Name", LabelKey = "Name", FieldType = ConfigFieldType.Text },
+                new() { Key = "Options", LabelKey = "Options", FieldType = ConfigFieldType.Object, SubFields = [
+                    new() { Key = "Hotkey", LabelKey = "Hotkey", FieldType = ConfigFieldType.Hotkey },
+                    new() { Key = "Paths", LabelKey = "Paths", FieldType = ConfigFieldType.Array },
+                    new() { Key = "Empty", LabelKey = "Default", FieldType = ConfigFieldType.Text, DefaultValue = "fallback" }
+                ] }
+            ]
+        }, _settings);
+
+        var entries = Entries(Plugin([array]));
+
+        Assert.IsNotNull(entries.SingleOrDefault(entry => entry.Label == "Hotkey · Alt+1"));
+        Assert.IsNotNull(entries.SingleOrDefault(entry => entry.Label == @"Paths · D:\Scripts"));
+        Assert.IsNotNull(entries.SingleOrDefault(entry => entry.Label == "Default · fallback"));
+        Assert.IsTrue(entries.All(entry => entry.SectionLabel.Contains(" › Nested row", StringComparison.Ordinal)));
+        Assert.IsInstanceOfType<JsonElement>(array.SearchValue);
+        Assert.IsFalse(array.HasLoadedArrayItems);
     }
 
     private (PluginInfoViewModel Plugin, PluginConfigFieldViewModel Group, PluginConfigFieldViewModel Array)

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -9,10 +10,13 @@ namespace Lertaro.App;
 // Activates settings search results by resolving their section and visual-tree target.
 internal static class SettingsWindowSearchActivationHelper
 {
+    private static readonly ConditionalWeakTable<FrameworkElement, object> PendingReveals = new();
+
     // Internal: called by SettingsWindowSearchExtensions.OnSettingsSearchKeyDown / OnSettingsSearchResultsMouseUp
     // and SettingsWindow.JumpToEntry.
     internal static void ActivateSearchResult(this SettingsWindow window, SettingsSearchResultItem item)
     {
+        window.CloseSearchPopup();
         if (window.DataContext is SettingsViewModel vm)
             item.Activate?.Invoke(vm);
 
@@ -20,47 +24,77 @@ internal static class SettingsWindowSearchActivationHelper
         // Clearing the text fires TxtSettingsSearch_TextChanged, which closes the popup.
         window.TxtSettingsSearch.Text = string.Empty;
 
-        if (item.TargetElementName != null)
+        if (window.GetSectionPage(item.Section) is { } page)
+            QueueReveal(window, page, item);
+    }
+
+    internal static void QueueReveal(FrameworkElement owner, FrameworkElement page, SettingsSearchResultItem item)
+    {
+        var request = new object();
+        PendingReveals.Remove(owner);
+        PendingReveals.Add(owner, request);
+        bool IsCurrent() => owner.IsVisible && page.IsVisible
+            && PendingReveals.TryGetValue(owner, out var current) && ReferenceEquals(current, request);
+        void CancelIfHidden(object sender, DependencyPropertyChangedEventArgs e)
         {
-            var targetName = item.TargetElementName;
-            var section = item.Section;
-            window.Dispatcher.BeginInvoke(new Action(() =>
-            {
-                if (ResolveNamedElement(window.GetSectionPage(section), targetName) is FrameworkElement target)
-                {
-                    target.BringIntoView();
-                    SettingsSearchHighlight.Show(target);
-                }
-            }), DispatcherPriority.ContextIdle);
+            if (e.NewValue is false && PendingReveals.TryGetValue(owner, out var current) && ReferenceEquals(current, request))
+                PendingReveals.Remove(owner);
         }
-        else if (item.Reveal != null)
+        page.IsVisibleChanged += CancelIfHidden;
+
+        owner.Dispatcher.BeginInvoke(new Action(() =>
         {
-            var reveal = item.Reveal;
-            var section = item.Section;
-            window.Dispatcher.BeginInvoke(new Action(() =>
+            try
             {
-                var page = window.GetSectionPage(section);
-                if (page == null) return;
+                if (!IsCurrent()) return;
 
-                if (reveal.ListElementName.Length == 0)
+                FrameworkElement? target;
+                if (item.TargetElementName is { } targetName)
                 {
-                    var targetContext = reveal.ResolveTarget?.Invoke() ?? reveal.GroupItem;
-                    if (FindDescendantByDataContext(page, targetContext) is not { } found) return;
-                    found.BringIntoView();
-                    SettingsSearchHighlight.Show(found);
-                    return;
+                    target = ResolveNamedElement(page, targetName);
                 }
+                else if (item.Reveal is { } reveal)
+                {
+                    if (reveal.ListElementName.Length == 0)
+                    {
+                        var targetContext = reveal.ResolveTarget?.Invoke() ?? reveal.GroupItem;
+                        target = FindDescendantByDataContext(page, targetContext);
+                    }
+                    else
+                    {
+                        if (ResolveNamedElement(page, reveal.ListElementName) is not ItemsControl list
+                            || !list.IsVisible || !list.Items.Contains(reveal.GroupItem))
+                            return;
 
-                if (page.FindName(reveal.ListElementName) is not ItemsControl list
-                    || list.ItemContainerGenerator.ContainerFromItem(reveal.GroupItem) is not FrameworkElement groupContainer)
-                    return;
+                        if (list is ListBox listBox)
+                        {
+                            // A virtualized offscreen row has no visual to find yet. Realize only its viewport;
+                            // one layout pass after ScrollIntoView is enough, with no polling or full-list walk.
+                            listBox.ScrollIntoView(reveal.GroupItem);
+                            listBox.UpdateLayout();
+                        }
+                        if (!IsCurrent()
+                            || list.ItemContainerGenerator.ContainerFromItem(reveal.GroupItem) is not FrameworkElement container)
+                            return;
 
-                var target = reveal.ChildItem != null ? FindDescendantByDataContext(groupContainer, reveal.ChildItem) : null;
-                target ??= groupContainer;
+                        target = reveal.ChildItem != null ? FindDescendantByDataContext(container, reveal.ChildItem) : null;
+                        target ??= container;
+                    }
+                }
+                else return;
+
+                if (!IsCurrent() || target is not { IsVisible: true }) return;
                 target.BringIntoView();
-                SettingsSearchHighlight.Show(target);
-            }), DispatcherPriority.ContextIdle);
-        }
+                if (IsCurrent() && target.IsVisible)
+                    SettingsSearchHighlight.Show(target);
+            }
+            finally
+            {
+                page.IsVisibleChanged -= CancelIfHidden;
+                if (PendingReveals.TryGetValue(owner, out var current) && ReferenceEquals(current, request))
+                    PendingReveals.Remove(owner);
+            }
+        }), DispatcherPriority.ContextIdle);
     }
 
     private static FrameworkElement? ResolveNamedElement(FrameworkElement? root, string path)

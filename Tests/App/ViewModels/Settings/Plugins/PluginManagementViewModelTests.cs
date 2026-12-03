@@ -17,6 +17,42 @@ public sealed class PluginManagementViewModelTests
     public void Cleanup() => TranslationManager.Instance.CurrentCulture = _previousCulture;
 
     [TestMethod]
+    public async Task LoadAsync_RepeatedCallersAwaitTheInitialLoad()
+    {
+        var viewModel = new PluginManagementViewModel(new UserSettings());
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            typeof(PluginManagementViewModel).GetField("_loadTask",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .SetValue(viewModel, completion.Task);
+            var pageLoad = viewModel.LoadAsync();
+            var searchLoad = viewModel.LoadAsync();
+
+            Assert.AreSame(pageLoad, searchLoad);
+            Assert.IsFalse(searchLoad.IsCompleted);
+            completion.SetResult();
+            await Task.WhenAll(pageLoad, searchLoad);
+            Assert.AreSame(pageLoad, viewModel.LoadAsync());
+        }
+        finally { viewModel.Cleanup(); }
+    }
+
+    [TestMethod]
+    public void LoadAsync_AfterCleanupDoesNotStartLoading()
+    {
+        var viewModel = new PluginManagementViewModel(new UserSettings());
+        viewModel.Cleanup();
+
+        var load = viewModel.LoadAsync();
+
+        Assert.IsTrue(load.IsCompletedSuccessfully);
+        Assert.AreSame(load, viewModel.LoadAsync());
+        Assert.IsEmpty(viewModel.Plugins);
+        Assert.IsNull(viewModel.SelectedPlugin);
+    }
+
+    [TestMethod]
     public void LanguageRefresh_NotifiesAndTranslatesBothSortLabels()
     {
         var translations = TranslationManager.Instance;

@@ -199,7 +199,7 @@
                                    Visibility="{Binding HasNoComponents, Converter={StaticResource BoolToVis}}"/>
                     </StackPanel>
                     <!-- Component list: virtualized ListBox over the flat ComponentRows list. -->
-                    <ListBox Grid.Row="1" ItemsSource="{Binding ComponentRows}"
+                    <ListBox x:Name="ComponentList" Grid.Row="1" ItemsSource="{Binding ComponentRows}"
                              BorderThickness="0" Background="Transparent"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                              ScrollViewer.VerticalScrollBarVisibility="Auto"

@@ -55,23 +55,23 @@ public class PluginManagementViewModel : ViewModelBase
 
     public ObservableCollection<PluginInfoViewModel> Plugins { get; }
 
-    private bool _loaded;
+    private Task? _loadTask;
+    private bool _isCleanedUp;
 
     /// <summary>
     /// Builds the plugin list off the UI thread, once.
     /// </summary>
     /// <remarks>
     /// The scan is reflection-heavy and the page is opened while the user waits, so it runs on the thread pool
-    /// and the rows are added when it returns. Safe to call repeatedly: the second call is a no-op, which is
-    /// what lets both the page's Loaded handler and any later trigger ask for it without coordinating.
+    /// and the rows are added when it returns. UI-thread callers share one task, so the page and settings
+    /// search both await the same initial load. Failures remain observable until this view model is replaced.
     /// </remarks>
-    public async Task LoadAsync()
-    {
-        if (_loaded)
-            return;
-        _loaded = true;
+    public Task LoadAsync() => _loadTask ??= _isCleanedUp ? Task.CompletedTask : LoadCoreAsync();
 
+    private async Task LoadCoreAsync()
+    {
         var list = await Task.Run(() => PluginLoaderHelper.BuildPluginList(_userSettings)).ConfigureAwait(true);
+        if (_isCleanedUp) return;
 
         foreach (var plugin in list)
             Plugins.Add(plugin);
@@ -333,7 +333,11 @@ public class PluginManagementViewModel : ViewModelBase
         ApplyPluginSort();
     }
 
-    public void Cleanup() => TranslationManager.Instance.PropertyChanged -= _translationHandler;
+    public void Cleanup()
+    {
+        _isCleanedUp = true;
+        TranslationManager.Instance.PropertyChanged -= _translationHandler;
+    }
 
     internal static void RestoreEnablementEdits(IEnumerable<PluginInfoViewModel> previous, IEnumerable<PluginInfoViewModel> current)
     {

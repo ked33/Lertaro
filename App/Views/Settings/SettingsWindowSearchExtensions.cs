@@ -16,13 +16,13 @@ namespace Lertaro.App;
 // activates results.
 internal static class SettingsWindowSearchExtensions
 {
-    private static readonly ConditionalWeakTable<SettingsWindow, List<SettingsSearchResultItem>> SearchSnapshots = new();
+    private static readonly ConditionalWeakTable<SettingsWindow, SettingsWindowSearchController> SearchControllers = new();
 
     public static void CloseSearchPopup(this SettingsWindow window)
     {
+        if (SearchControllers.TryGetValue(window, out var controller)) controller.Close();
         window.SearchResultsPopup.IsOpen = false;
         window.LstSearchResults.ItemsSource = null;
-        SearchSnapshots.Remove(window);
     }
 
     internal static string BuildBreadcrumb(SettingsSearchEntry entry)
@@ -35,17 +35,24 @@ internal static class SettingsWindowSearchExtensions
         return string.Join(" › ", parts);
     }
 
-    internal static List<SettingsSearchResultItem> BuildAllEntries(SettingsViewModel? vm, bool evaluateConditionalVisibility = true)
+    internal static List<SettingsSearchResultItem> BuildAllEntries(SettingsViewModel? vm, bool evaluateConditionalVisibility = true) => EnumerateEntries(vm, evaluateConditionalVisibility).ToList();
+
+    internal static IEnumerable<SettingsSearchResultItem> EnumerateEntries(SettingsViewModel? vm, bool evaluateConditionalVisibility = true)
     {
-        var results = new List<SettingsSearchResultItem>();
+        foreach (var entry in EnumerateRawEntries(vm, evaluateConditionalVisibility))
+            yield return entry with { SearchText = NormalizeSearchText(string.Join('\n', entry.Label, entry.SectionLabel, entry.SearchText)) };
+    }
+
+    private static IEnumerable<SettingsSearchResultItem> EnumerateRawEntries(SettingsViewModel? vm, bool evaluateConditionalVisibility)
+    {
         foreach (var entry in SettingsSearchIndex.Entries)
         {
             if (entry.IsVisible != null && (!evaluateConditionalVisibility || vm == null || !entry.IsVisible(vm)))
                 continue;
 
             var values = vm != null && evaluateConditionalVisibility ? SettingsSearchValues.GetText(entry, vm) : string.Empty;
-            results.Add(new SettingsSearchResultItem(TranslationManager.Instance[entry.LabelKey], BuildBreadcrumb(entry), entry.Section, entry.Activate, entry.TargetElementName,
-                SearchText: string.Join('\n', entry.LabelKey, Description(entry.LabelKey), values)));
+            yield return new SettingsSearchResultItem(TranslationManager.Instance[entry.LabelKey], BuildBreadcrumb(entry), entry.Section, entry.Activate, entry.TargetElementName,
+                SearchText: string.Join('\n', entry.LabelKey, Description(entry.LabelKey), values));
         }
 
         var pluginsSectionLabel = TranslationManager.Instance["Settings_Plugins"];
@@ -62,20 +69,20 @@ internal static class SettingsWindowSearchExtensions
                 capturedPlugin.IsConfigTab = false;
             }
 
-            results.Add(new SettingsSearchResultItem(plugin.Name, pluginsSectionLabel, "Plugins", RevealPlugin,
+            yield return new SettingsSearchResultItem(plugin.Name, pluginsSectionLabel, "Plugins", RevealPlugin,
                 Reveal: new SettingsSearchDynamicReveal("PluginsList", capturedPlugin),
-                SearchText: string.Join('\n', plugin.Description, plugin.DllFileName, plugin.Version)));
+                SearchText: string.Join('\n', plugin.Description, plugin.DllFileName, plugin.Version));
 
             foreach (var component in plugin.RawComponents)
             {
-                results.Add(new SettingsSearchResultItem(component.DisplayName, $"{pluginsSectionLabel} › {plugin.Name}", "Plugins", RevealPlugin,
-                    Reveal: new SettingsSearchDynamicReveal(string.Empty, component),
-                    SearchText: component.Description));
+                yield return new SettingsSearchResultItem(component.DisplayName, $"{pluginsSectionLabel} › {plugin.Name}", "Plugins", RevealPlugin,
+                    Reveal: new SettingsSearchDynamicReveal("PluginDetailsCard/ComponentList", component),
+                    SearchText: component.Description);
             }
 
             var configTabLabel = TranslationManager.Instance["Common_Configure"];
 
-            void AddConfigFields(IEnumerable<PluginConfigFieldViewModel> fields, string parentBreadcrumb, PluginConfigFieldViewModel? ownerGroup = null, bool sensitive = false)
+            IEnumerable<SettingsSearchResultItem> ConfigFields(IEnumerable<PluginConfigFieldViewModel> fields, string parentBreadcrumb, PluginConfigFieldViewModel? ownerGroup = null, bool sensitive = false)
             {
                 foreach (var field in fields)
                 {
@@ -106,21 +113,23 @@ internal static class SettingsWindowSearchExtensions
                             target = SettingsSearchPluginEntries.ResolveField(capturedPlugin.ConfigFields, field.SchemaField);
                         }
 
-                        results.Add(new SettingsSearchResultItem(label, breadcrumb, "Plugins", RevealPluginConfig,
+                        yield return new SettingsSearchResultItem(label, breadcrumb, "Plugins", RevealPluginConfig,
                             Reveal: new SettingsSearchDynamicReveal(string.Empty, field, ResolveTarget: () => target),
-                            SearchText: vm != null && evaluateConditionalVisibility ? SettingsSearchPluginEntries.Text(field, sensitiveValue) : string.Empty));
+                            SearchText: vm != null && evaluateConditionalVisibility ? SettingsSearchPluginEntries.Text(field, sensitiveValue) : string.Empty);
                     }
 
                     if (field.Children is { Count: > 0 })
                     {
-                        AddConfigFields(field.Children, parentBreadcrumb, currentGroup, sensitiveValue);
+                        foreach (var child in ConfigFields(field.Children, parentBreadcrumb, currentGroup, sensitiveValue))
+                            yield return child;
                     }
                 }
             }
 
             if (plugin.ConfigFields is { Count: > 0 })
             {
-                AddConfigFields(plugin.ConfigFields, $"{pluginsSectionLabel} › {plugin.Name} › {configTabLabel}");
+                foreach (var entry in ConfigFields(plugin.ConfigFields, $"{pluginsSectionLabel} › {plugin.Name} › {configTabLabel}"))
+                    yield return entry;
             }
         }
 
@@ -132,8 +141,8 @@ internal static class SettingsWindowSearchExtensions
             var capturedGroup = group;
             void SelectPluginActionsTab(SettingsViewModel v) => v.Hotkeys.SelectedTab = "PluginActions";
 
-            results.Add(new SettingsSearchResultItem(group.PluginName, $"{hotkeysSectionLabel} › {pluginActionsTabLabel}", "Hotkeys", SelectPluginActionsTab,
-                Reveal: new SettingsSearchDynamicReveal("PluginActionGroupsList", capturedGroup)));
+            yield return new SettingsSearchResultItem(group.PluginName, $"{hotkeysSectionLabel} › {pluginActionsTabLabel}", "Hotkeys", SelectPluginActionsTab,
+                Reveal: new SettingsSearchDynamicReveal("PluginActionGroupsList", capturedGroup));
 
             foreach (var action in group.Items)
             {
@@ -141,8 +150,8 @@ internal static class SettingsWindowSearchExtensions
                     ? action.DisplayName
                     : $"{action.DisplayName} ({action.HotkeyValue})";
 
-                results.Add(new SettingsSearchResultItem(searchLabel, $"{hotkeysSectionLabel} › {pluginActionsTabLabel} › {group.PluginName}", "Hotkeys", SelectPluginActionsTab,
-                    Reveal: new SettingsSearchDynamicReveal("PluginActionGroupsList", capturedGroup, action)));
+                yield return new SettingsSearchResultItem(searchLabel, $"{hotkeysSectionLabel} › {pluginActionsTabLabel} › {group.PluginName}", "Hotkeys", SelectPluginActionsTab,
+                    Reveal: new SettingsSearchDynamicReveal("PluginActionGroupsList", capturedGroup, action));
             }
         }
 
@@ -154,22 +163,16 @@ internal static class SettingsWindowSearchExtensions
             var capturedTab = pluginTab;
             void SelectPluginTabSection(SettingsViewModel v) => v.QuickPanel.SelectedSection = "PluginTabs";
 
-            results.Add(new SettingsSearchResultItem(capturedTab.Name, $"{quickPanelSectionLabel} › {quickPanelPluginTabsLabel}", "QuickPanel", SelectPluginTabSection,
-                Reveal: new SettingsSearchDynamicReveal("QuickPanelPluginTabsList", capturedTab)));
+            yield return new SettingsSearchResultItem(capturedTab.Name, $"{quickPanelSectionLabel} › {quickPanelPluginTabsLabel}", "QuickPanel", SelectPluginTabSection,
+                Reveal: new SettingsSearchDynamicReveal("QuickPanelPluginTabsList", capturedTab));
         }
 
         // Keep the SDK's positional catalog unchanged. The window-only value rows are appended after
         // it, and carry their own navigation action rather than exposing a new positional index.
         if (vm != null && evaluateConditionalVisibility)
             foreach (var plugin in PluginLoaderHelper.SortForDisplay(plugins))
-                SettingsSearchPluginEntries.Append(results, plugin, $"{pluginsSectionLabel} › {plugin.Name} › {TranslationManager.Instance["Common_Configure"]}");
-
-        for (var i = 0; i < results.Count; i++)
-        {
-            var entry = results[i];
-            results[i] = entry with { SearchText = NormalizeSearchText(string.Join('\n', entry.Label, entry.SectionLabel, entry.SearchText)) };
-        }
-        return results;
+                foreach (var entry in SettingsSearchPluginEntries.Enumerate(plugin, $"{pluginsSectionLabel} › {plugin.Name} › {TranslationManager.Instance["Common_Configure"]}"))
+                    yield return entry;
     }
 
     private static string Description(string key) => string.Join('\n',
@@ -186,25 +189,8 @@ internal static class SettingsWindowSearchExtensions
             match => match.Value.Equals("Control", StringComparison.OrdinalIgnoreCase) ? "Ctrl" : "Win", RegexOptions.IgnoreCase);
     }
 
-    public static void OnSettingsSearchTextChanged(this SettingsWindow window)
-    {
-        var query = window.TxtSettingsSearch.Text?.Trim() ?? string.Empty;
-        if (query.Length == 0)
-        {
-            window.CloseSearchPopup();
-            return;
-        }
-
-        // One snapshot for a typing session: no repeated plugin traversal or value formatting per key.
-        var entries = SearchSnapshots.GetValue(window, key => BuildAllEntries(key.DataContext as SettingsViewModel));
-        var results = RankSearchResults(query, entries);
-
-        window.LstSearchResults.ItemsSource = results;
-        window.LstSearchResults.Visibility = results.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        window.TxtSearchNoResults.Visibility = results.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        window.SearchResultsPopup.IsOpen = true;
-        window.LstSearchResults.SelectedIndex = results.Count > 0 ? 0 : -1;
-    }
+    public static void OnSettingsSearchTextChanged(this SettingsWindow window) =>
+        SearchControllers.GetValue(window, key => new SettingsWindowSearchController(key)).Refresh();
 
     public static void OnSettingsSearchKeyDown(this SettingsWindow window, System.Windows.Input.KeyEventArgs e)
     {
@@ -247,8 +233,9 @@ internal static class SettingsWindowSearchExtensions
     }
 
     internal static List<SettingsSearchResultItem> RankSearchResults(
-        string query, IEnumerable<SettingsSearchResultItem> entries)
+        string query, IEnumerable<SettingsSearchResultItem> entries, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         query = NormalizeSearchText(query.Trim());
         if (query.Length == 0) return [];
         var fuzzy = FuzzyQuery.Parse(query);
@@ -256,15 +243,19 @@ internal static class SettingsWindowSearchExtensions
         var index = 0;
         foreach (var entry in entries)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var title = fuzzy.Rank(entry.Label);
             var text = entry.SearchText.Length == 0 ? entry.SectionLabel : entry.SearchText;
             var literal = entry.Label.Contains(query, StringComparison.OrdinalIgnoreCase)
                 || text.Contains(query, StringComparison.OrdinalIgnoreCase);
-            var secondary = fuzzy.Rank(text);
+            // A literal value already qualifies for the leading result tier. Scoring the entire
+            // description/path list again only adds fuzzy work; keep title quality as its tie-break.
+            var secondary = literal ? MatchRank.NoMatch : fuzzy.Rank(text);
             if (literal || title.IsMatch || secondary.IsMatch)
                 matches.Add((entry, index, literal, Math.Max(title.Weight, secondary.Weight)));
             index++;
         }
+        cancellationToken.ThrowIfCancellationRequested();
         return matches.OrderByDescending(match => match.Literal).ThenByDescending(match => match.Weight)
             .ThenBy(match => match.Index).Select(match => match.Entry).ToList();
     }
