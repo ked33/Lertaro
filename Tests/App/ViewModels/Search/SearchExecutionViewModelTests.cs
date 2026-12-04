@@ -121,6 +121,66 @@ public sealed class SearchExecutionViewModelTests
         Assert.IsNull(vm.ActiveCategoryFilter);
     }
 
+    [TestMethod]
+    public void CustomRows_RemainWhenBuiltinsAreDisabledAndKeepSelectionAcrossReorder()
+    {
+        var rows = new CustomRows();
+        _providers.Add(rows);
+        _settings.DisabledPluginComponents.Add(TypeRowsId);
+        PluginManager.Instance.RefreshDisabledComponents();
+        using var vm = new QuickSearchViewModel();
+        vm.SelectedCategory = vm.Categories.Single(row => row.Id == "link");
+        Assert.AreEqual("*.lnk", vm.ActiveCategoryFileTypeRule);
+
+        var originalCategories = vm.Categories;
+        vm.RebuildCategoryTabs();
+        Assert.AreSame(originalCategories, vm.Categories);
+
+        rows.Items.Reverse();
+        vm.RebuildCategoryTabs();
+        Assert.AreEqual("link", vm.SelectedCategory.Id);
+        Assert.IsTrue(vm.Search.ShowCategoryBar);
+
+        rows.Items.RemoveAll(row => row.Id == "link");
+        vm.RebuildCategoryTabs();
+        Assert.AreSame(vm.Categories[0], vm.SelectedCategory);
+        Assert.IsNull(vm.ActiveCategoryFileTypeRule);
+    }
+
+    [TestMethod]
+    public void FullSidebar_MergesTypeRowsAndReconcilesSelectionOnSettingsChanges()
+    {
+        var rows = new CustomRows();
+        _providers.Add(rows);
+        PluginManager.Instance.RefreshDisabledComponents();
+        using var vm = new SearchViewModel();
+        var group = vm.DynamicSidebarGroups.Single(g => g.Id == "Type");
+        Assert.HasCount(3, group.Items);
+        Assert.IsTrue(group.AllowMultiSelect);
+        group.Items.Single(row => row.Id == "Folder").SetSelectedSilently(true);
+        group.Items.Single(row => row.Id == "link").SetSelectedSilently(true);
+        var predicate = group.CombinedPredicate!;
+        Assert.IsTrue(predicate(new AppSearchResult { Name = "Folder", IsDir = true }));
+        Assert.IsTrue(predicate(new AppSearchResult { Name = "Shortcut.lnk" }));
+        Assert.IsFalse(predicate(new AppSearchResult { Name = "Document.txt" }));
+        rows.Items.Reverse();
+        vm.RebuildSidebarFilters(refreshResults: false);
+        group = vm.DynamicSidebarGroups.Single(g => g.Id == "Type");
+        Assert.HasCount(2, group.Items.Where(row => row.IsSelected).ToArray());
+
+        rows.Items.RemoveAll(row => row.Id == "link");
+        vm.RebuildSidebarFilters(refreshResults: false);
+        Assert.AreEqual("Folder", vm.DynamicSidebarGroups.Single(g => g.Id == "Type").Items.Single(row => row.IsSelected).Id);
+    }
+
+    private sealed class CustomRows : ISidebarFilterProvider
+    {
+        public List<SidebarFilterItem> Items { get; } =
+            [new() { Id = "link", DisplayName = "Shortcuts", FileTypeRule = "*.lnk",
+                MatchPredicate = row => !row.IsDir && row.Name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) }, new() { Id = "text" }];
+        public IEnumerable<SidebarFilterGroup> GetFilterGroups() => [new() { Id = "Type", Items = Items }];
+    }
+
     private sealed class TypeRows : ISidebarFilterProvider
     {
         public IEnumerable<SidebarFilterGroup> GetFilterGroups() =>

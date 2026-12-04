@@ -21,24 +21,11 @@ public class CustomFilterQueryTokenProvider : IQueryTokenProvider
 
     public string Name => TranslationService.Get("CoreExtensions_CustomFilterProvider_Name");
 
-    public IEnumerable<SearchFilterShortcut> GetFilterShortcuts()
-    {
-        var filters = GetConfiguredFilters();
-        var prefix = GetConfiguredPrefix();
-        foreach (var filter in filters)
-        {
-            var keyword = filter.Keyword?.Trim();
-            if (!filter.Enabled || string.IsNullOrWhiteSpace(keyword) || string.IsNullOrWhiteSpace(filter.Hotkey))
-                continue;
-            var rule = ExpandRule(filter.Rule, filters, prefix);
-            if (!string.IsNullOrWhiteSpace(rule))
-                yield return new SearchFilterShortcut(keyword, filter.Hotkey, prefix + keyword, rule);
-        }
-    }
+    public IEnumerable<SearchFilterShortcut> GetFilterShortcuts() => CustomFilterCatalog.Get().Shortcuts;
 
     public bool CanHandle(string token)
     {
-        var prefix = GetConfiguredPrefix();
+        var prefix = CustomFilterCatalog.Get().Prefix;
         return token.Length > prefix.Length && token.StartsWith(prefix);
     }
 
@@ -47,34 +34,32 @@ public class CustomFilterQueryTokenProvider : IQueryTokenProvider
         if (results == null || results.Count == 0)
             return Task.FromResult<IReadOnlyList<ISearchResult>>(Array.Empty<ISearchResult>());
 
-        var prefix = GetConfiguredPrefix();
+        var catalog = CustomFilterCatalog.Get();
+        var prefix = catalog.Prefix;
         if (token.Length <= prefix.Length || !token.StartsWith(prefix))
             return Task.FromResult(results);
 
         var rawKeywords = token[prefix.Length..].Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (rawKeywords.Length == 0)
-            return Task.FromResult(results);
-
-        var filters = GetConfiguredFilters();
-
-        var matchedRules = new List<string>();
-        foreach (var kw in rawKeywords)
-        {
-            var match = filters.FirstOrDefault(f => f.Enabled && string.Equals(f.Keyword?.Trim(), kw, StringComparison.OrdinalIgnoreCase));
-            if (match != null && !string.IsNullOrWhiteSpace(match.Rule))
-            {
-                var expandedRule = CustomFilterRuleResolver.Expand(match.Rule, filters, prefix);
-                if (!string.IsNullOrWhiteSpace(expandedRule))
-                    matchedRules.Add(expandedRule);
-            }
-        }
-
-        if (matchedRules.Count == 0)
             return Task.FromResult<IReadOnlyList<ISearchResult>>(Array.Empty<ISearchResult>());
 
-        var combinedRule = string.Join("; ", matchedRules);
-        var filtered = ApplyRule(combinedRule, results, filters, prefix);
-        return Task.FromResult(filtered);
+        var predicates = new List<Func<ISearchResult, bool>>();
+        foreach (var kw in rawKeywords)
+            if (catalog.QueryPredicates.TryGetValue(kw, out var predicate) && !predicates.Contains(predicate))
+                predicates.Add(predicate);
+
+        if (predicates.Count == 0)
+            return Task.FromResult<IReadOnlyList<ISearchResult>>(Array.Empty<ISearchResult>());
+
+        var filtered = new List<ISearchResult>();
+        foreach (var result in results)
+            foreach (var predicate in predicates)
+            {
+                if (!predicate(result)) continue;
+                filtered.Add(result);
+                break;
+            }
+        return Task.FromResult<IReadOnlyList<ISearchResult>>(filtered);
     }
 
     public string? GetHighlightText(string token) => null;
@@ -129,7 +114,8 @@ public class CustomFilterQueryTokenProvider : IQueryTokenProvider
         bool allowDisabledReferences = false)
     {
         var expandedRule = ExpandRule(rule, filters, prefix, allowDisabledReferences);
-        var filter = new Lertaro.PluginSdk.Helpers.FileTypeFilter(expandedRule);
+        if (string.IsNullOrWhiteSpace(expandedRule)) return _ => false;
+        var filter = new FileTypeFilter(expandedRule);
         return result => filter.Matches(result.Name, result.IsDir);
     }
 
@@ -140,9 +126,6 @@ public class CustomFilterQueryTokenProvider : IQueryTokenProvider
         string? prefix = null,
         bool allowDisabledReferences = false)
     {
-        if (string.IsNullOrWhiteSpace(ExpandRule(rule, filters, prefix, allowDisabledReferences)))
-            return results;
-
         var predicate = BuildPredicate(rule, filters, prefix, allowDisabledReferences);
         return results.Where(predicate).ToList();
     }
@@ -156,7 +139,7 @@ public class CustomFilterQueryTokenProvider : IQueryTokenProvider
     {
         MergeSidebarRowsIntoFiltersOnce();
         var configured = PluginSettingsService.GetSetting<List<CustomFilterItem>>(PluginId, SettingKey, null!);
-        return configured != null && configured.Count > 0 ? configured : DefaultFilters();
+        return configured?.Where(filter => filter != null).ToList() ?? DefaultFilters();
     }
 
     /// <summary>The rows the host should show: a category only becomes one when it is asked to.</summary>
@@ -180,10 +163,7 @@ public class CustomFilterQueryTokenProvider : IQueryTokenProvider
                 if (legacyRows == null || legacyRows.Count == 0)
                     return;
 
-                var filters = PluginSettingsService.GetSetting<List<CustomFilterItem>>(PluginId, SettingKey, null!);
-                if (filters == null || filters.Count == 0)
-                    filters = DefaultFilters();
-
+                var filters = PluginSettingsService.GetSetting<List<CustomFilterItem>>(PluginId, SettingKey, null!) ?? DefaultFilters();
                 foreach (var row in legacyRows)
                 {
                     var keyword = row.Keyword?.Trim() ?? string.Empty;

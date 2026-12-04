@@ -271,6 +271,7 @@ public partial class QuickSearchWindow : Window, ISearchWindow, IHasVisibleConte
         {
             timer.Stop();
             if (IsActive) return;
+            if (CategoryBar.OwnsPopupWindow(QuickSearchWindowNative.GetForegroundWindow())) return;
             // A native modal action (the export's SaveFileDialog) deactivates this window while it is
             // open. Hiding here would put the search window behind the dialog; when the dialog closes,
             // Activate() cannot restore a hidden window and the IME stays attached to the dead dialog.
@@ -307,7 +308,13 @@ public partial class QuickSearchWindow : Window, ISearchWindow, IHasVisibleConte
     }
     internal static bool ShouldAllowIconDrag(bool lockPosition) => !lockPosition;
     private void SaveWindowPosition() => _controller.SaveWindowPosition();
-    private void Window_PreviewKeyDown(object sender, KeyEventArgs e) => _inputHandler.HandleWindowPreviewKeyDown(e);
+    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        // A category popup edits its own search and selection. Its Enter/Escape/Tab must not execute
+        // a main-window result or change the category before the user confirms a menu entry.
+        if (CategoryBar.IsMenuOpen) { CategoryBar.HandleMenuKeyDown(e); return; }
+        _inputHandler.HandleWindowPreviewKeyDown(e);
+    }
     // The search box logo's own left-click (see SearchBox.IconLeftClicked wiring in the constructor)
     // opens the same menu the tray icon's right-click shows, anchored at the cursor rather than the tray
     // icon's dummy-window+mouse-point placement. "Show Main Window" from here additionally carries over
@@ -353,9 +360,8 @@ public partial class QuickSearchWindow : Window, ISearchWindow, IHasVisibleConte
     internal bool HasCategoryFilterInput => !string.IsNullOrWhiteSpace(_viewModel.SearchQuery) || _viewModel.FilterSession.IsActive;
 
     /// <summary>
-    /// Moves the active filter by <paramref name="delta"/>; see QuickSearchViewModel.CycleCategory. A row wider
-    /// than the card scrolls instead of wrapping, so the tab reached by wheel or Tab has to be brought back into
-    /// view -- nothing else does it, because the selection arrives through a binding rather than a click.
+    /// Moves the active filter by <paramref name="delta"/> and reveals the keyboard-selected tab.
+    /// Mouse-wheel browsing stays local to CategoryFilterBar and does not change the filter.
     /// </summary>
     internal void CycleCategory(int delta)
     {
@@ -363,15 +369,5 @@ public partial class QuickSearchWindow : Window, ISearchWindow, IHasVisibleConte
         CategoryBar.ScrollIntoView(CategoryBar.SelectedItem);
     }
 
-    // Rolling over the filter bar moves along it, in the direction the row reads. The bar swallows the event
-    // rather than passing it down: it tunnels from the window, so leaving it unhandled would scroll the
-    // results while the pointer sits on the bar above them.
-    private void CategoryBar_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
-    {
-        if (e.Delta == 0)
-            return;
-
-        _viewModel.CycleCategory(e.Delta < 0 ? 1 : -1);
-        e.Handled = true;
-    }
+    private void CategoryBar_ReturnFocusRequested(object? sender, EventArgs e) => TxtSearch.Focus();
 }

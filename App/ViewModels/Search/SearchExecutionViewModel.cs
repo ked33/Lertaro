@@ -154,6 +154,7 @@ public class SearchExecutionViewModel : ViewModelBase, IDisposable
 
     private void SetCategory(SidebarFilterItem category, bool refresh)
     {
+        if (category == null) return;
         if (_selectedCategory == category) return;
         _selectedCategory = category;
         OnPropertyChanged(nameof(SelectedCategory));
@@ -170,6 +171,9 @@ public class SearchExecutionViewModel : ViewModelBase, IDisposable
     public Func<ISearchResult, bool>? ActiveCategoryFilter =>
         ReferenceEquals(_selectedCategory, _categories[0]) ? null : _selectedCategory.MatchPredicate;
 
+    public string? ActiveCategoryFileTypeRule =>
+        ReferenceEquals(_selectedCategory, _categories[0]) ? null : _selectedCategory.FileTypeRule;
+
     /// <summary>Puts the bar back on 全部, the way a window that was only just opened reads.</summary>
     public void ResetCategoryFilter() => SetCategory(_categories[0], refresh: false);
 
@@ -183,6 +187,15 @@ public class SearchExecutionViewModel : ViewModelBase, IDisposable
 
         // Same pass, same reason: the bar's switch is a setting a user can change while this window is open.
         ShowCategoryBar = Core.UserSettings.Load().SearchWindow.ShowCategoryFilter;
+
+        // Cached custom rows are immutable between settings changes. Reopening a custom-only bar
+        // should not reset its virtualized viewport or rebind thousands of unchanged entries.
+        if (_categories.Count == rebuilt.Count && _categories[0].DisplayName == rebuilt[0].DisplayName
+            && _categories.Skip(1).SequenceEqual(rebuilt.Skip(1)))
+        {
+            if (!_showCategoryBar) ResetCategoryFilter();
+            return;
+        }
 
         // Identity is the row's id, not the object: a provider hands back new instances every call, and a
         // user mid-filter must not be bounced to 全部 because the list was refreshed under them.
@@ -205,7 +218,7 @@ public class SearchExecutionViewModel : ViewModelBase, IDisposable
     private static IReadOnlyList<SidebarFilterItem> BuildCategoryTabs()
     {
         var tabs = new List<SidebarFilterItem> { AllTab() };
-        foreach (var group in PluginManager.Instance.SidebarFilterProviders.SelectMany(provider => provider.GetFilterGroups()))
+        foreach (var group in SidebarFilterCatalog.Collect(PluginManager.Instance.SidebarFilterProviders))
         {
             // Only the type group: the same provider list also carries file size and date rows, which are
             // ranges rather than kinds and would make a bar of things that are not "what kind of entry".

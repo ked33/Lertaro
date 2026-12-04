@@ -71,17 +71,17 @@ public sealed class QuickSearchCategoryBarTests
     }
 
     [TestMethod]
-    public void RebuildCategories_KeepsTheSelectedTabByIdNotByReference()
+    public void RebuildCategories_KeepsTheSelectedTabById()
     {
         using var vm = new QuickSearchViewModel();
         var before = vm.SelectedCategory;
 
-        // Providers hand back new instances on every call, so identity has to be the row's id: a user
-        // mid-filter would otherwise be bounced to 全部 by any refresh under them.
+        // Providers may reuse an immutable snapshot or return new rows. Either way, a refresh
+        // must retain the selected id and keep the selection in the current category collection.
         vm.Search.RebuildCategories();
 
-        Assert.AreNotSame(before, vm.SelectedCategory, "the row object is a new one after a rebuild");
-        Assert.AreEqual(before.Id, vm.SelectedCategory.Id, "and it is the same tab");
+        Assert.AreEqual(before.Id, vm.SelectedCategory.Id, "the same tab remains selected");
+        Assert.IsTrue(vm.Categories.Contains(vm.SelectedCategory), "the selected row belongs to the current collection");
     }
 
     [TestMethod]

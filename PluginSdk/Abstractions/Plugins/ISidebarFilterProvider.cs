@@ -47,6 +47,10 @@ public class SidebarFilterItem
 {
     public string Id { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
+    /// <summary>Additional text used to find and distinguish this category in the host's category menu.</summary>
+    public string SearchKeywords { get; set; } = string.Empty;
+    /// <summary>Optional file rule applied by the index before ranking and limiting candidates.</summary>
+    public string? FileTypeRule { get; set; }
 
     /// <summary>
     /// Vector icon path geometry (optional).

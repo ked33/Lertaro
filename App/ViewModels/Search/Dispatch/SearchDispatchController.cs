@@ -189,7 +189,9 @@ internal sealed class SearchDispatchController
         // provider and search-action plugin on each call. See SearchResultMapper.InstantPassCache.
         var instantPass = new SearchResultMapper.InstantPassCache();
         var categoryFilter = _mainVm.ActiveCategoryFilter;
-        var fileTypeRule = _mainVm.FilterSession.Active?.Rule;
+        // Each source narrows independently. Their OR patterns must stay separate when intersected,
+        // and both constraints must reach the index before its bounded candidate window is spent.
+        var fileTypeRule = FileTypeFilter.IntersectRules(_mainVm.ActiveCategoryFileTypeRule, _mainVm.FilterSession.Active?.Rule);
         var fileMatchCache = new SearchResultMapper.QuickFileMatchCache();
         var rankRules = ExclusionRuleSet.From(UserSettings.Load());
         // Also per search, not per paint: the history score decays at read time, and repainting a streaming

@@ -145,23 +145,7 @@ public class SearchViewModel : ViewModelBase, IDisposable
         _refreshWatcher = refreshWatcher;
         _refreshWatcher.UpdateResults(_allResults);
 
-        // Initialize dynamic plugin sidebar groups -- PluginManager.SidebarFilterProviders already
-        // applies the user's saved order (falling back to each provider's own SortOrder).
-        var orderedProviders = PluginManager.Instance.SidebarFilterProviders.ToList();
-
-        foreach (var provider in orderedProviders)
-        {
-            foreach (var group in provider.GetFilterGroups())
-            {
-                DynamicSidebarGroups.Add(new DynamicSidebarGroupViewModel(group, this));
-            }
-        }
-
-        if (DynamicSidebarGroups.Count > 0)
-        {
-            DynamicSidebarGroups[0].IsFirst = true;
-        }
-        _sidebarCountHelper = new SearchSidebarCountHelper(DynamicSidebarGroups);
+        RebuildSidebarFilters(refreshResults: false);
 
         // Seeds the results grid's sort state from whatever was last clicked THIS app run (see
         // SearchResultSortMemory's own comment) so reopening the full window keeps showing the same
@@ -210,6 +194,28 @@ public class SearchViewModel : ViewModelBase, IDisposable
 
     public ObservableRangeCollection<AppSearchResult> FilteredResults { get; }
     public ObservableCollection<DynamicSidebarGroupViewModel> DynamicSidebarGroups { get; } = new();
+
+    internal void RebuildSidebarFilters(bool refreshResults = true)
+    {
+        var selected = DynamicSidebarGroups.SelectMany(group => group.Items
+            .Where(item => item.IsSelected).Select(item => (group.Id, item.Id))).ToHashSet();
+        _sidebarCountHelper?.Dispose();
+        DynamicSidebarGroups.Clear();
+        foreach (var definition in SidebarFilterCatalog.Collect(PluginManager.Instance.SidebarFilterProviders))
+        {
+            var group = new DynamicSidebarGroupViewModel(definition, this);
+            foreach (var item in group.Items)
+                item.SetSelectedSilently(selected.Contains((group.Id, item.Id)));
+            DynamicSidebarGroups.Add(group);
+        }
+        if (DynamicSidebarGroups.Count > 0) DynamicSidebarGroups[0].IsFirst = true;
+        _sidebarCountHelper = new SearchSidebarCountHelper(DynamicSidebarGroups);
+        if (refreshResults)
+        {
+            _sidebarCountHelper.Replace(_allResults);
+            ApplyFiltersAndRender(extendsContent: false, unchangedPrefix: 0);
+        }
+    }
 
     // True when any item of the well-known result-type group is selected. Content-search results
     // remain in _allResults, but a selected type (e.g. "文件") excludes them from the displayed projection.

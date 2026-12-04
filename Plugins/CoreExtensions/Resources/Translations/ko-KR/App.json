@@ -1,4 +1,7 @@
 {
+  "Search_Category_NoMatch": "일치하는 분류가 없습니다",
+  "Search_Category_Search": "분류 검색",
+  "Search_Category_More": "더 많은 분류",
   "Plugins_EntryImport": "항목 가져오기",
   "Plugins_EntryExport": "선택한 항목 내보내기",
   "Plugins_EntryErrorTitle": "항목 전송 실패",

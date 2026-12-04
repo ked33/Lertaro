@@ -2,52 +2,88 @@ using Lertaro.Plugins.CoreExtensions.Models;
 
 namespace Lertaro.Plugins.CoreExtensions.Providers.QueryTokens;
 
-/// <summary>
-/// Expands references between custom filter rules before the shared wildcard parser evaluates them.
-/// </summary>
-internal static class CustomFilterRuleResolver
+// Resolves a snapshot's references once per rule, with bounded work even for a branching reference graph.
+internal sealed class CustomFilterRuleResolver
 {
-    public static string Expand(
-        string? rule,
-        IReadOnlyList<CustomFilterItem> filters,
-        string prefix,
-        bool allowDisabledReferences = false)
+    private const int MaxDepth = 32;
+    private const int MaxTokens = 4096;
+    private const int MaxCharacters = 65_536;
+    private readonly Dictionary<string, CustomFilterItem> _filters = new(StringComparer.OrdinalIgnoreCase);
+    private readonly string _prefix;
+    private readonly bool _allowDisabledReferences;
+
+    internal CustomFilterRuleResolver(IReadOnlyList<CustomFilterItem> filters, string prefix, bool allowDisabledReferences = false)
+    {
+        _prefix = string.IsNullOrEmpty(prefix) ? "@" : prefix;
+        _allowDisabledReferences = allowDisabledReferences;
+        foreach (var filter in filters)
+        {
+            if (!string.IsNullOrWhiteSpace(filter.Keyword))
+            {
+                var key = filter.Keyword.Trim();
+                if (!_filters.TryGetValue(key, out var current) || (!current.Enabled && filter.Enabled))
+                    _filters[key] = filter;
+            }
+        }
+    }
+
+    public static string Expand(string? rule, IReadOnlyList<CustomFilterItem> filters, string prefix,
+        bool allowDisabledReferences = false) => new CustomFilterRuleResolver(filters, prefix, allowDisabledReferences).Expand(rule, out _);
+
+    internal string Expand(string? rule, out string? errorKey)
     {
         var expanded = new List<string>();
         var output = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        ExpandRule(rule, filters, prefix, allowDisabledReferences, new HashSet<string>(StringComparer.OrdinalIgnoreCase), expanded, output);
-        return string.Join("; ", expanded);
-    }
+        var active = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var completed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var tokens = 0;
+        var characters = 0;
+        var outputCharacters = 0;
+        string? error = null;
+        var valid = Visit(rule, 0);
+        errorKey = error ?? (expanded.Count == 0 ? "CoreExtensions_CustomFilter_RuleEmpty" : null);
+        return valid && errorKey == null ? string.Join("; ", expanded) : string.Empty;
 
-    private static void ExpandRule(
-        string? rule,
-        IReadOnlyList<CustomFilterItem> filters,
-        string prefix,
-        bool allowDisabledReferences,
-        HashSet<string> activeNames,
-        List<string> expanded,
-        HashSet<string> output)
-    {
-        if (string.IsNullOrWhiteSpace(rule))
-            return;
-
-        foreach (var token in rule.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        bool Visit(string? currentRule, int depth)
         {
-            if (!token.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || token.Length <= prefix.Length)
+            if (string.IsNullOrWhiteSpace(currentRule)) return true;
+            if (depth > MaxDepth || currentRule.Length > MaxCharacters - characters)
+                return Fail("CoreExtensions_CustomFilter_RuleTooComplex");
+            characters += currentRule.Length;
+            foreach (var token in currentRule.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
-                if (output.Add(token))
-                    expanded.Add(token);
-                continue;
+                if (++tokens > MaxTokens) return Fail("CoreExtensions_CustomFilter_RuleTooComplex");
+                if (!token.StartsWith(_prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (output.Add(token))
+                    {
+                        var added = token.Length + (expanded.Count == 0 ? 0 : 2);
+                        if (added > MaxCharacters - outputCharacters)
+                            return Fail("CoreExtensions_CustomFilter_RuleTooComplex");
+                        outputCharacters += added;
+                        expanded.Add(token);
+                    }
+                    continue;
+                }
+
+                var name = token[_prefix.Length..].Trim();
+                if (!_filters.TryGetValue(name, out var referenced))
+                    return Fail("CoreExtensions_CustomFilter_RuleMissingReference");
+                if (!_allowDisabledReferences && !referenced.Enabled) continue;
+                if (active.Contains(name)) return Fail("CoreExtensions_CustomFilter_RuleCycle");
+                if (completed.Contains(name)) continue;
+                active.Add(name);
+                if (!Visit(referenced.Rule, depth + 1)) return false;
+                active.Remove(name);
+                completed.Add(name);
             }
+            return true;
+        }
 
-            var name = token[prefix.Length..].Trim();
-            var referenced = filters.FirstOrDefault(filter =>
-                string.Equals(filter.Keyword?.Trim(), name, StringComparison.OrdinalIgnoreCase));
-            if (referenced == null || (!allowDisabledReferences && !referenced.Enabled) || string.IsNullOrWhiteSpace(referenced.Keyword) || !activeNames.Add(name))
-                continue;
-
-            ExpandRule(referenced.Rule, filters, prefix, allowDisabledReferences, activeNames, expanded, output);
-            activeNames.Remove(name);
+        bool Fail(string key)
+        {
+            error = key;
+            return false;
         }
     }
 }

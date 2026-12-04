@@ -16,6 +16,7 @@ public class CustomFilterQueryTokenProviderTests
         PluginSettingsService.GetSettingFunc = null;
         // The merge test writes settings back, and a stale writer here would leak its captures into the next test.
         PluginSettingsService.SetSettingFunc = null;
+        PluginSettingsService.NotifySettingChanged(CustomFilterQueryTokenProvider.PluginId, CustomFilterQueryTokenProvider.SettingKey);
     }
 
     private sealed class FakeSearchResult : ISearchResult
@@ -142,6 +143,26 @@ public class CustomFilterQueryTokenProviderTests
         };
 
         Assert.AreEqual(string.Empty, CustomFilterQueryTokenProvider.ExpandRule("@missing; @a", filters));
+    }
+
+    [TestMethod]
+    public async Task InvalidOrDisabledOnlyRulesNeverMatchAllResults()
+    {
+        var filters = new List<CustomFilterItem>
+        {
+            new() { Keyword = "off", Rule = "*.txt", Enabled = false },
+            new() { Keyword = "links", Rule = "@off", Hotkey = "Alt+D1" }
+        };
+        var results = new List<ISearchResult> { new FakeSearchResult { Name = "report.txt" } };
+        foreach (var rule in new[] { "", "@missing", "@off" })
+        {
+            Assert.IsFalse(CustomFilterQueryTokenProvider.BuildPredicate(rule, filters)(results[0]));
+            Assert.IsEmpty(CustomFilterQueryTokenProvider.ApplyRule(rule, results, filters));
+        }
+        PluginSettingsService.GetSettingFunc = (_, key, fallback) => key == CustomFilterQueryTokenProvider.SettingKey ? filters : fallback;
+        Assert.IsEmpty(await new CustomFilterQueryTokenProvider().ApplyAsync("@links", results));
+        Assert.IsEmpty(await new CustomFilterQueryTokenProvider().ApplyAsync("@||", results));
+        Assert.IsEmpty(new CustomFilterQueryTokenProvider().GetFilterShortcuts());
     }
 
     [TestMethod]

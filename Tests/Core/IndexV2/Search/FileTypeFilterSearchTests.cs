@@ -1,5 +1,4 @@
 using Lertaro.Core.IndexV2.Search;
-using Lertaro.PluginSdk.Helpers;
 
 namespace Lertaro.Core.Tests.IndexV2.Search;
 
@@ -30,6 +29,68 @@ public sealed class FileTypeFilterSearchTests
         Assert.HasCount(1, results);
         Assert.AreEqual("report-shortcut.LNK", results[0].Name);
         Assert.IsFalse(results[0].IsDir);
+    }
+
+    [TestMethod]
+    [DataRow(51)]
+    [DataRow(1000)]
+    public void CategoryAndSessionIntersectionRunsBeforeTheCandidateLimit(int limit)
+    {
+        var records = new List<FileRecord> { LiveIndexFixture.Root() };
+        for (var index = 2; index < 4102; index++)
+            records.Add(new FileRecord((ulong)index, 1, $"report{index:D4}.pdf", FileRecordFlags.None));
+        records.Add(new FileRecord(4102, 1, "report-wanted.txt", FileRecordFlags.None));
+        records.Add(new FileRecord(4103, 1, "xreport-wanted.docx", FileRecordFlags.None));
+        using var fixture = LiveIndexFixture.Build("Z", records);
+        SearchContext.FileTypeFilter = new FileTypeFilter("*.pdf;*.docx");
+        var categoryOnly = new List<SearchResult>();
+        IndexV2Searcher.SearchStreaming(fixture.Index, "report", limit, categoryOnly.Add, CancellationToken.None);
+        Assert.HasCount(limit, categoryOnly);
+        Assert.IsFalse(categoryOnly.Any(row => row.Name == "xreport-wanted.docx"));
+
+        SearchContext.FileTypeFilter = new FileTypeFilter(FileTypeFilter.IntersectRules("*.pdf;*.docx", "*wanted*;*.txt")!);
+        var intersection = new List<SearchResult>();
+        IndexV2Searcher.SearchStreaming(fixture.Index, "report", limit, intersection.Add, CancellationToken.None);
+
+        Assert.AreEqual("xreport-wanted.docx", Assert.ContainsSingle(intersection).Name);
+    }
+
+    [TestMethod]
+    public void ClearingCategoryRetainsSessionAndDoesNotReuseTheIntersectionPage()
+    {
+        using var fixture = LiveIndexFixture.Build("Z", [LiveIndexFixture.Root(),
+            new FileRecord(2, 1, "report.pdf", FileRecordFlags.None),
+            new FileRecord(3, 1, "report.docx", FileRecordFlags.None),
+            new FileRecord(4, 1, "report.txt", FileRecordFlags.None)]);
+        string[] Search(string? categoryRule)
+        {
+            SearchContext.FileTypeFilter = new FileTypeFilter(FileTypeFilter.IntersectRules(categoryRule, "*.pdf;*.txt")!);
+            var names = new List<string>();
+            IndexV2Searcher.SearchStreaming(fixture.Index, "report", 10, row => names.Add(row.Name), CancellationToken.None);
+            return names.ToArray();
+        }
+
+        CollectionAssert.AreEqual(new[] { "report.pdf" }, Search("*.pdf;*.docx"));
+        CollectionAssert.AreEquivalent(new[] { "report.pdf", "report.txt" }, Search(null));
+        CollectionAssert.AreEqual(new[] { "report.pdf" }, Search("*.pdf;*.docx"));
+    }
+
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("report")]
+    [DataRow("Z:\\report")]
+    public void EmptyAndMalformedRulesNeverFallBackToAnUnfilteredSearch(string query)
+    {
+        using var fixture = LiveIndexFixture.Build("Z", [LiveIndexFixture.Root(),
+            new FileRecord(2, 1, "report.pdf", FileRecordFlags.None),
+            new FileRecord(3, 1, "report-folder", FileRecordFlags.Directory)]);
+        foreach (var rule in new[] { string.Empty, " ", "\0Lertaro.FileTypeFilter.All:not json" })
+        {
+            SearchContext.FileTypeFilter = new FileTypeFilter(rule);
+            var results = new List<SearchResult>();
+            IndexV2Searcher.SearchStreaming(fixture.Index, query, 10, results.Add, CancellationToken.None);
+            Assert.IsEmpty(results);
+        }
     }
 
     [TestMethod]

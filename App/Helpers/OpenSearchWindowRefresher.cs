@@ -26,8 +26,11 @@ internal static class OpenSearchWindowRefresher
             var session = SearchFilterHotkeySupport.GetSession(window.DataContext);
             var hadFilter = session?.IsActive == true;
             session?.Reconcile();
-            if (window.DataContext is SearchViewModel full && hadFilter)
-                full.PerformSearch(full.AdvancedQuery);
+            if (window.DataContext is SearchViewModel full)
+            {
+                full.RebuildSidebarFilters();
+                if (hadFilter) full.PerformSearch(full.AdvancedQuery);
+            }
             if (window.DataContext is not QuickSearchViewModel quickVm)
                 continue;
 

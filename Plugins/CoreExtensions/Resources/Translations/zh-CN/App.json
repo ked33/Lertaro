@@ -1,4 +1,7 @@
 {
+  "Search_Category_NoMatch": "没有匹配的分类",
+  "Search_Category_Search": "搜索分类",
+  "Search_Category_More": "更多分类",
   "Plugins_EntryImport": "导入条目",
   "Plugins_EntryExport": "导出所选条目",
   "Plugins_EntryErrorTitle": "条目导入导出失败",

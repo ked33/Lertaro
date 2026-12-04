@@ -72,6 +72,8 @@ public class PluginConfigChoice
 public class PluginConfigSchema
 {
     public List<PluginConfigField> Fields { get; set; } = new();
+    /// <summary>Validates the pending root field values before saving. Returns a localized error, or null.</summary>
+    public Func<IReadOnlyDictionary<string, object?>, string?>? Validate { get; set; }
     public Action? OnSave { get; set; }
     public Action? OnRollback { get; set; }
 }

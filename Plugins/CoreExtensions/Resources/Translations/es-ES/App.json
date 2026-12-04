@@ -1,4 +1,7 @@
 {
+  "Search_Category_NoMatch": "No hay categorías coincidentes",
+  "Search_Category_Search": "Buscar categorías",
+  "Search_Category_More": "Más categorías",
   "Plugins_EntryImport": "Importar entrada",
   "Plugins_EntryExport": "Exportar entrada seleccionada",
   "Plugins_EntryErrorTitle": "Error al transferir la entrada",

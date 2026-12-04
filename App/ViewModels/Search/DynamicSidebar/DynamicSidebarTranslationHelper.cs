@@ -10,9 +10,7 @@ internal static class DynamicSidebarTranslationHelper
     // count mismatch means plugins changed mid-session; skip it rather than relabel the wrong item.
     public static void Refresh(ObservableCollection<DynamicSidebarGroupViewModel> groups)
     {
-        var freshGroups = PluginManager.Instance.SidebarFilterProviders
-            .SelectMany(provider => provider.GetFilterGroups())
-            .ToList();
+        var freshGroups = SidebarFilterCatalog.Collect(PluginManager.Instance.SidebarFilterProviders);
 
         if (freshGroups.Count != groups.Count)
             return;

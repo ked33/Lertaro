@@ -43,6 +43,7 @@ public class CoreExtensionsPlugin : IPlugin, IActionProvider, IConfigurable
 
     public PluginConfigSchema GetConfigSchema() => new PluginConfigSchema
     {
+        Validate = Providers.QueryTokens.CustomFilterValidation.Validate,
         Fields = new List<PluginConfigField>
         {
             Providers.InstantAnswers.CommandSettings.Config(),

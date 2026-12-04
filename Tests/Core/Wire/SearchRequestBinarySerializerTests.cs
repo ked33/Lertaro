@@ -1,6 +1,5 @@
 using Lertaro.Core.IndexV2.Space;
 using Lertaro.Core.Wire;
-using Lertaro.PluginSdk.Helpers;
 
 namespace Lertaro.Core.Tests.Wire;
 
@@ -80,6 +79,27 @@ public sealed class SearchRequestBinarySerializerTests
 
         // An explicitly empty rule still matches nothing; it must not silently disable filtering.
         Assert.AreEqual(rule, result.FileTypeRule);
+    }
+
+    [TestMethod]
+    [DataRow(SearchRequestId.Search)]
+    [DataRow(SearchRequestId.SearchDir)]
+    public async Task RoundTrip_Search_PreservesIndependentCategoryAndSessionRules(SearchRequestId id)
+    {
+        var rule = Lertaro.PluginSdk.Helpers.FileTypeFilter.IntersectRules("*.pdf;*.docx", "*.pdf;*.txt");
+        var result = await RoundTripAsync(new SearchRequestMessage
+        {
+            Id = id,
+            Query = "report",
+            DirectoryFilter = @"C:\docs",
+            FileTypeRule = rule
+        });
+
+        Assert.AreEqual(rule, result.FileTypeRule);
+        var filter = new Lertaro.PluginSdk.Helpers.FileTypeFilter(result.FileTypeRule!);
+        Assert.IsTrue(filter.Matches("report.pdf", false));
+        Assert.IsFalse(filter.Matches("report.docx", false));
+        Assert.IsFalse(filter.Matches("report.txt", false));
     }
 
     [TestMethod]

@@ -1,4 +1,7 @@
 {
+  "Search_Category_NoMatch": "No matching categories",
+  "Search_Category_Search": "Search categories",
+  "Search_Category_More": "More categories",
   "Plugins_EntryImport": "Import entry",
   "Plugins_EntryExport": "Export selected entry",
   "Plugins_EntryErrorTitle": "Entry transfer failed",

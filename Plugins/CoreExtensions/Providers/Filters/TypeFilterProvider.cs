@@ -1,4 +1,3 @@
-using Lertaro.Plugins.CoreExtensions.Providers.QueryTokens;
 using Lertaro.PluginSdk.Abstractions.Plugins;
 using Lertaro.PluginSdk.Helpers;
 using Lertaro.PluginSdk.Services;
@@ -24,8 +23,8 @@ public class TypeFilterProvider : ISidebarFilterProvider
     // never offered 音频 or 压缩包 at all.
     //
     // The row set, its order and its labels are also what the quick window's filter bar shows: that bar reads
-    // these rows through ISidebarFilterProvider rather than keeping a list of its own, so turning a row off
-    // here, renaming a :@keyword, or adding one changes the bar in the same step.
+    // these rows through ISidebarFilterProvider rather than keeping a list of its own. User-defined rows
+    // come from CustomFilterSidebarProvider and have an independent component switch.
     public IEnumerable<SidebarFilterGroup> GetFilterGroups()
     {
         var group = new SidebarFilterGroup
@@ -72,7 +71,6 @@ public class TypeFilterProvider : ISidebarFilterProvider
         AddTypeRow(group, "Type_Zip", "Filter_TypeZip", ZipFilterEnabledKey, SearchCategoryFilter.Archive,
             "F0 M4 4h16v4H4z M6 9h12v11H6z M9.5 12.5h5v2h-5z");
 
-        AddCustomFilters(group);
         return new[] { group };
     }
 
@@ -93,33 +91,6 @@ public class TypeFilterProvider : ISidebarFilterProvider
             // filed by what it points at rather than by the shell being able to launch it.
             MatchPredicate = res => SearchCategoryClassifier.Categorize(res) == category
         });
-    }
-
-    private static void AddCustomFilters(SidebarFilterGroup group)
-    {
-        // The same entries the :@keyword reads, narrowed to the ones flagged as rows: one list, two triggers.
-        var customRows = CustomFilterQueryTokenProvider.GetConfiguredRows();
-        var referencedFilters = CustomFilterQueryTokenProvider.GetConfiguredFilters();
-        var prefix = CustomFilterQueryTokenProvider.GetConfiguredPrefix();
-        for (var i = 0; i < customRows.Count; i++)
-        {
-            var filter = customRows[i];
-            if (!filter.Enabled)
-                continue;
-
-            var name = filter.DisplayName;
-            var rule = CustomFilterRuleResolver.Expand(filter.Rule, referencedFilters, prefix, allowDisabledReferences: true);
-            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(rule))
-                continue;
-
-            group.Items.Add(new SidebarFilterItem
-            {
-                Id = $"Type_Custom_{i}",
-                DisplayName = name,
-                IconData = string.IsNullOrWhiteSpace(filter.Icon) ? null : filter.Icon.Trim(),
-                MatchPredicate = CustomFilterQueryTokenProvider.BuildPredicate(filter.Rule, referencedFilters, prefix, allowDisabledReferences: true)
-            });
-        }
     }
 
     private static bool IsFilterEnabled(string key) => PluginSettingsService.GetSetting(PluginId, key, true);

@@ -1,0 +1,77 @@
+<UserControl x:Class="Lertaro.App.Views.QuickSearchWindow.CategoryFilterBar"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Height="30" Focusable="False" PreviewMouseWheel="Bar_PreviewMouseWheel">
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="pack://application:,,,/Lertaro.App;component/Resources/Styles.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+            <DataTemplate x:Key="CategoryLabel">
+                <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center">
+                    <TextBlock.ToolTip>
+                        <StackPanel MaxWidth="360"><TextBlock Text="{Binding DisplayName}" TextWrapping="Wrap"/><TextBlock Text="{Binding SearchKeywords}" TextWrapping="Wrap"/></StackPanel>
+                    </TextBlock.ToolTip>
+                </TextBlock>
+            </DataTemplate>
+            <Style x:Key="CategoryItem" TargetType="ListBoxItem">
+                <Setter Property="AutomationProperties.Name" Value="{Binding DisplayName}"/>
+                <Setter Property="Padding" Value="8,3"/>
+                <Setter Property="MaxWidth" Value="180"/>
+                <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+                <Setter Property="Focusable" Value="False"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ListBoxItem">
+                            <Border x:Name="Underline" Padding="{TemplateBinding Padding}" BorderThickness="0,0,0,2" BorderBrush="Transparent">
+                                <ContentPresenter VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsSelected" Value="True"><Setter TargetName="Underline" Property="BorderBrush" Value="{DynamicResource AccentBlue}"/></Trigger>
+                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Underline" Property="Background" Value="{DynamicResource ItemHover}"/></Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </ResourceDictionary>
+    </UserControl.Resources>
+    <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <ToggleButton x:Name="AllButton" Grid.Column="0" Focusable="False" Padding="8,3" MaxWidth="100"
+                      AutomationProperties.Name="{Binding Content.DisplayName, RelativeSource={RelativeSource Self}}"
+                      Foreground="{DynamicResource TextPrimary}" ContentTemplate="{StaticResource CategoryLabel}" Click="All_Click">
+            <ToggleButton.Template>
+                <ControlTemplate TargetType="ToggleButton">
+                    <Border x:Name="Underline" Padding="{TemplateBinding Padding}" BorderThickness="0,0,0,2" BorderBrush="Transparent" Background="Transparent">
+                        <ContentPresenter VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Underline" Property="BorderBrush" Value="{DynamicResource AccentBlue}"/></Trigger>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Underline" Property="Background" Value="{DynamicResource ItemHover}"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </ToggleButton.Template>
+        </ToggleButton>
+        <ListBox x:Name="CategoryList" Grid.Column="1" Background="Transparent" BorderThickness="0" Padding="0"
+                 Focusable="False" ItemContainerStyle="{StaticResource CategoryItem}" ItemTemplate="{StaticResource CategoryLabel}"
+                 SelectionChanged="CategoryList_SelectionChanged" ScrollViewer.ScrollChanged="CategoryList_ScrollChanged"
+                 VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                 VirtualizingPanel.ScrollUnit="Pixel" ScrollViewer.CanContentScroll="True">
+            <ListBox.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ListBox.ItemsPanel>
+            <ListBox.Template>
+                <ControlTemplate TargetType="ListBox">
+                    <ScrollViewer x:Name="PART_ScrollViewer" Focusable="False" CanContentScroll="True"
+                                  HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
+                        <ItemsPresenter/>
+                    </ScrollViewer>
+                </ControlTemplate>
+            </ListBox.Template>
+        </ListBox>
+        <Button x:Name="MoreButton" Grid.Column="2" Width="30" Padding="0" Content="⋯" FontSize="18"
+                Focusable="False" Visibility="Collapsed" Click="More_Click">
+            <Button.ToolTip><TextBlock x:Name="MoreTooltipText" MaxWidth="360" TextWrapping="Wrap"/></Button.ToolTip>
+        </Button>
+    </Grid>
+</UserControl>

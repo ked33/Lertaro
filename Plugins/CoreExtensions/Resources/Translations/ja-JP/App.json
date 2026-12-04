@@ -1,4 +1,7 @@
 {
+  "Search_Category_NoMatch": "一致する分類はありません",
+  "Search_Category_Search": "分類を検索",
+  "Search_Category_More": "その他の分類",
   "Plugins_EntryImport": "項目をインポート",
   "Plugins_EntryExport": "選択した項目をエクスポート",
   "Plugins_EntryErrorTitle": "項目の転送に失敗しました",

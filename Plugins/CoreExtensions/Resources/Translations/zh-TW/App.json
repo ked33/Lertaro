@@ -1,4 +1,7 @@
 {
+  "Search_Category_NoMatch": "沒有符合的分類",
+  "Search_Category_Search": "搜尋分類",
+  "Search_Category_More": "更多分類",
   "Plugins_EntryImport": "匯入項目",
   "Plugins_EntryExport": "匯出所選項目",
   "Plugins_EntryErrorTitle": "項目匯入匯出失敗",

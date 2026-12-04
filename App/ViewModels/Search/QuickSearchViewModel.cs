@@ -74,6 +74,7 @@ public class QuickSearchViewModel : ViewModelBase, IDisposable
 
     /// <summary>The active tab's predicate, null for 全部; what narrows the displayed page.</summary>
     public Func<ISearchResult, bool>? ActiveCategoryFilter => Search.ActiveCategoryFilter;
+    public string? ActiveCategoryFileTypeRule => Search.ActiveCategoryFileTypeRule;
 
     /// <summary>The active tab.</summary>
     public SidebarFilterItem SelectedCategory

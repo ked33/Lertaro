@@ -91,7 +91,7 @@ public static class PluginLoaderHelper
             var websiteUrl = pluginInstance?.WebsiteUrl;
             var websiteLabel = pluginInstance?.WebsiteLabel;
             result.Add(new PluginInfoViewModel(pluginName, pluginVersion, dllName, sdkVersion, components, configFields, description, schema?.OnSave, schema?.OnRollback, websiteUrl, websiteLabel,
-                !userSettings.DisabledPluginAssemblies.Contains(dllName, StringComparer.OrdinalIgnoreCase)));
+                !userSettings.DisabledPluginAssemblies.Contains(dllName, StringComparer.OrdinalIgnoreCase), schema?.Validate));
         }
 
         AddDisabledPlugins(result, pluginsDir, userSettings);

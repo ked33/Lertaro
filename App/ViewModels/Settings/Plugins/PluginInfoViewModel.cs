@@ -94,7 +94,8 @@ public class PluginInfoViewModel : ViewModelBase
         Action? onRollback = null,
         string? websiteUrl = null,
         string? websiteLabel = null,
-        bool isPluginEnabled = true)
+        bool isPluginEnabled = true,
+        Func<IReadOnlyDictionary<string, object?>, string?>? validateConfig = null)
     {
         _isPluginEnabled = isPluginEnabled && (!components.Any(c => c.IsToggleable) || components.Any(c => c.IsToggleable && c.IsEnabled));
         Name = name;
@@ -107,6 +108,7 @@ public class PluginInfoViewModel : ViewModelBase
         Description = description;
         OnSave = onSave;
         OnRollback = onRollback;
+        ValidateConfig = validateConfig;
         WebsiteUrl = websiteUrl;
         WebsiteLabel = websiteLabel;
         ToggleAllComponentsCommand = new RelayCommand(ToggleAllComponents);
@@ -257,6 +259,7 @@ public class PluginInfoViewModel : ViewModelBase
 
     public Action? OnSave { get; }
     public Action? OnRollback { get; }
+    internal Func<IReadOnlyDictionary<string, object?>, string?>? ValidateConfig { get; }
 
     /// <summary>Discards every staged config edit on this plugin, returning its fields to persisted values.</summary>
     /// <remarks>Used by Cancel (SettingsViewModel.Cleanup) and by tests.</remarks>

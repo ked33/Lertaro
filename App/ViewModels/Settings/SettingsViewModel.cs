@@ -178,7 +178,8 @@ public class SettingsViewModel : ViewModelBase
     {
         if (!CanApply || !Whitelist.IsValid)
             return false;
-        if (SearchFilterShortcutValidation.ValidatePending(_plugins?.Plugins, Hotkeys.GetPendingSettings()) is { } shortcutError)
+        if ((PluginConfigValidation.ValidatePending(_plugins?.Plugins)
+            ?? SearchFilterShortcutValidation.ValidatePending(_plugins?.Plugins, Hotkeys.GetPendingSettings())) is { } shortcutError)
         {
             Views.Controls.Dialogs.CustomMessageBox.Show(shortcutError, TranslationManager.Instance["Service_Error"],
                 System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);

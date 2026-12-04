@@ -40,5 +40,5 @@ public class CustomFilterItem
     /// <summary>What a row should read as: the label when there is one, the keyword otherwise. Ignored on
     /// serialize, so a stored entry keeps exactly the fields the settings page shows it.</summary>
     [JsonIgnore]
-    public string DisplayName => string.IsNullOrWhiteSpace(Label) ? Keyword.Trim() : Label.Trim();
+    public string DisplayName => string.IsNullOrWhiteSpace(Label) ? (Keyword ?? string.Empty).Trim() : Label.Trim();
 }
