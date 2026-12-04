@@ -240,6 +240,11 @@ public class SearchViewModel : ViewModelBase, IDisposable
         if (refresh) RefreshFilterSearch();
     }
 
+    internal void ClearFilterShortcut()
+    {
+        if (FilterSession.IsActive || IsTypeFilterSelected) ApplyFilterShortcut(null);
+    }
+
     private void SynchronizeShortcutSelection(SearchFilterShortcut? filter)
     {
         foreach (var group in DynamicSidebarGroups.Where(group => group.IsTypeGroup))

@@ -15,6 +15,7 @@ internal sealed class CustomFilterCatalog
     private static Func<string, string, object?, object?>? _reader;
 
     internal string Prefix { get; }
+    internal string? ClearFilterHotkey { get; }
     internal IReadOnlyList<SidebarFilterItem> Rows { get; }
     internal IReadOnlyList<SearchFilterShortcut> Shortcuts { get; }
     internal IReadOnlyDictionary<string, Func<ISearchResult, bool>> QueryPredicates { get; }
@@ -25,7 +26,7 @@ internal sealed class CustomFilterCatalog
         {
             if (pluginId == CustomFilterQueryTokenProvider.PluginId && key is
                 CustomFilterQueryTokenProvider.SettingKey or CustomFilterQueryTokenProvider.PrefixSettingKey
-                or CustomFilterQueryTokenProvider.LegacySidebarSettingKey)
+                or CustomFilterQueryTokenProvider.LegacySidebarSettingKey or CustomFilterQueryTokenProvider.AllHotkeySettingKey)
                 Invalidate();
         };
         TranslationService.CultureChanged += _ => Invalidate();
@@ -54,6 +55,9 @@ internal sealed class CustomFilterCatalog
     {
         var filters = CustomFilterQueryTokenProvider.GetConfiguredFilters();
         Prefix = CustomFilterQueryTokenProvider.GetConfiguredPrefix();
+        var clearHotkey = PluginSettingsService.GetSetting(CustomFilterQueryTokenProvider.PluginId,
+            CustomFilterQueryTokenProvider.AllHotkeySettingKey, CustomFilterQueryTokenProvider.DefaultAllHotkey);
+        ClearFilterHotkey = string.IsNullOrWhiteSpace(clearHotkey) ? null : clearHotkey.Trim();
         var rowResolver = new CustomFilterRuleResolver(filters, Prefix, allowDisabledReferences: true);
         var queryResolver = new CustomFilterRuleResolver(filters, Prefix);
         var compiled = new Dictionary<string, Func<ISearchResult, bool>>(StringComparer.OrdinalIgnoreCase);

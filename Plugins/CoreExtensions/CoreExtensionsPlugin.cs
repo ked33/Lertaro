@@ -229,6 +229,15 @@ public class CoreExtensionsPlugin : IPlugin, IActionProvider, IConfigurable
                 {
                     new PluginConfigField
                     {
+                        Key = Providers.QueryTokens.CustomFilterQueryTokenProvider.AllHotkeySettingKey,
+                        LabelKey = "CoreExtensions_Config_CustomFilters_AllHotkeyLabel",
+                        DescriptionKey = "CoreExtensions_Config_CustomFilters_AllHotkeyDesc",
+                        FieldType = ConfigFieldType.Hotkey,
+                        RequireModifier = true,
+                        DefaultValue = Providers.QueryTokens.CustomFilterQueryTokenProvider.DefaultAllHotkey
+                    },
+                    new PluginConfigField
+                    {
                         Key = Providers.QueryTokens.CustomFilterQueryTokenProvider.SettingKey,
                         LabelKey = "CoreExtensions_Config_CustomFiltersLabel",
                         DescriptionKey = "CoreExtensions_Config_CustomFiltersDesc",

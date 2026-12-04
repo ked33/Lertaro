@@ -12,6 +12,9 @@ public interface IQueryTokenProvider : IPluginComponent
     /// <summary>Optional window-local shortcuts. Rules must already have references expanded.</summary>
     IEnumerable<SearchFilterShortcut> GetFilterShortcuts() => Array.Empty<SearchFilterShortcut>();
 
+    /// <summary>Optional window-local shortcut that clears the active filter and selects All.</summary>
+    string? GetClearFilterHotkey() => null;
+
     /// <summary>
     /// Returns true if this provider understands the given token (e.g. "s", ".txt.doc", or any
     /// custom token this plugin defines). Called once per token in the query's suffix; a token no

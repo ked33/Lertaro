@@ -245,6 +245,47 @@ public sealed class SearchExecutionViewModelTests
         Assert.IsTrue(vm.FilterSession.IsActive);
     }
 
+    [TestMethod]
+    [DataRow(false, true, true)]
+    [DataRow(true, true, true)]
+    [DataRow(true, true, false)]
+    [DataRow(true, false, true)]
+    public void ClearShortcut_SelectsAllFromCategoryOrSessionAndPreservesQuery(bool useShortcut, bool showBar, bool visibleRow)
+    {
+        if (visibleRow) _providers.Add(new CustomRows());
+        _settings.SearchWindow.ShowCategoryFilter = showBar;
+        using var vm = new QuickSearchViewModel();
+        vm.Search.IsActionsMode = true;
+        vm.SearchQuery = "report :@pdf";
+        if (useShortcut) vm.ApplyFilterShortcut(new("lnk", "Alt+D2", "@lnk", "*.lnk") { CategoryId = "link" }, refresh: false);
+        else vm.SelectedCategory = vm.Categories.Single(row => row.Id == "Folder");
+
+        vm.ClearFilterShortcut();
+
+        Assert.AreSame(vm.Categories[0], vm.SelectedCategory);
+        Assert.IsFalse(vm.FilterSession.IsActive);
+        Assert.IsNull(vm.ActiveCategoryFilter);
+        Assert.IsNull(vm.ActiveCategoryFileTypeRule);
+        Assert.AreEqual(showBar, vm.Search.ShowCategoryBar);
+        Assert.AreEqual("report :@pdf", vm.SearchQuery);
+        CollectionAssert.AreEqual(new[] { "@pdf" }, vm.FilterSession.WithTokens(["@pdf"]).ToArray());
+    }
+
+    [TestMethod]
+    public void ClearShortcut_AlreadyAllDoesNotRefreshResults()
+    {
+        using var vm = new QuickSearchViewModel();
+        vm.Search.IsSearching = true;
+        var result = new AppSearchResult { Name = "report.txt" };
+        vm.Search.Results.Add(result);
+
+        vm.ClearFilterShortcut();
+        vm.ClearFilterShortcut();
+
+        Assert.IsTrue(vm.Search.IsSearching);
+        Assert.AreSame(result, Assert.ContainsSingle(vm.Search.Results));
+    }
+
     private sealed class CustomRows : ISidebarFilterProvider
     {
         public List<SidebarFilterItem> Items { get; } =

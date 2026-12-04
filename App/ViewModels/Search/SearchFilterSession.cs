@@ -26,6 +26,10 @@ public sealed class SearchFilterSession : ViewModelBase
     internal static List<SearchFilterShortcut> GetShortcuts() => PluginManager.Instance.QueryTokenProviders
         .SelectMany(provider => PluginPerformanceMonitor.Measure(provider, () => provider.GetFilterShortcuts().ToList())).ToList();
 
+    internal static IEnumerable<string> GetClearHotkeys() => PluginManager.Instance.QueryTokenProviders
+        .Select(provider => PluginPerformanceMonitor.Measure(provider, provider.GetClearFilterHotkey))
+        .OfType<string>().Where(hotkey => !string.IsNullOrWhiteSpace(hotkey));
+
     public void Set(SearchFilterShortcut? filter, bool refresh = true)
     {
         if (Active == filter) return;

@@ -216,6 +216,8 @@
   "CoreExtensions_Config_BuiltInZipFilterLabel": "壓縮檔",
   "CoreExtensions_CustomFilterProvider_Name": "自訂篩選器 (:@關鍵字)",
   "CoreExtensions_Config_CustomFiltersGroupLabel": "自訂篩選器",
+  "CoreExtensions_Config_CustomFilters_AllHotkeyLabel": "切換至全部的快速鍵",
+  "CoreExtensions_Config_CustomFilters_AllHotkeyDesc": "在搜尋視窗切換至「全部」的快速鍵，預設為 Alt+1，可自訂或留空停用。若某個篩選器使用相同快速鍵，「全部」優先生效，可調整該篩選器的快速鍵。",
   "CoreExtensions_Config_CustomFiltersLabel": "篩選器規則清單",
   "CoreExtensions_Config_CustomFiltersDesc": "這是一張項目分類表，兩種用法共用：在搜尋方塊輸入 :@<關鍵字>（例如 :@doc）；或勾選「顯示為篩選列」讓它成為可點擊的列，同時出現在完整搜尋視窗的側欄和快速視窗的類型篩選欄。規則中可用 @<關鍵字> 引用其他項目。",
   "CoreExtensions_Config_CustomFilters_EnabledLabel": "是否啟用",

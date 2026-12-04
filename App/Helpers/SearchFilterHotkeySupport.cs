@@ -21,6 +21,19 @@ internal static class SearchFilterHotkeySupport
             || GetSession(host.DataContext) == null || Keyboard.Modifiers == ModifierKeys.None)
             return false;
         var key = WpfUiHelper.GetActualKey(e);
+        // A newly introduced All binding must remain usable when an older filter used the same key.
+        var clearHotkey = SearchFilterSession.GetClearHotkeys()
+            .FirstOrDefault(hotkey => WpfUiHelper.MatchesHotkey(hotkey, Keyboard.Modifiers, key));
+        if (clearHotkey != null && SearchFilterShortcutValidation.FindReservedOwner(clearHotkey, UserSettings.Load().Hotkeys) == null)
+        {
+            if (!e.IsRepeat)
+            {
+                if (host.DataContext is QuickSearchViewModel quick) quick.ClearFilterShortcut();
+                else if (host.DataContext is SearchViewModel full) full.ClearFilterShortcut();
+            }
+            e.Handled = true;
+            return true;
+        }
         var shortcuts = SearchFilterSession.GetShortcuts();
         var match = SearchFilterSession.FindShortcut(key, Keyboard.Modifiers, shortcuts);
         if (match == null || SearchFilterShortcutValidation.FindReservedOwner(match.Hotkey, UserSettings.Load().Hotkeys) != null)

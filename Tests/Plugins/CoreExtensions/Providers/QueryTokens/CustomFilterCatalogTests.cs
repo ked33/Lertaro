@@ -17,6 +17,47 @@ public sealed class CustomFilterCatalogTests
     }
 
     [TestMethod]
+    [DataRow(null, "Alt+D1")]
+    [DataRow("Alt+D2", "Alt+D2")]
+    [DataRow("  Ctrl+D3  ", "Ctrl+D3")]
+    [DataRow("", null)]
+    [DataRow("  ", null)]
+    public void Get_ClearFilterHotkeyUsesDefaultOrConfiguredValueWithoutCreatingARule(string? configured, string? expected)
+    {
+        PluginSettingsService.GetSettingFunc = (_, key, fallback) => key switch
+        {
+            CustomFilterQueryTokenProvider.AllHotkeySettingKey => configured,
+            CustomFilterQueryTokenProvider.SettingKey => new List<CustomFilterItem>(),
+            _ => fallback
+        };
+        var provider = new CustomFilterQueryTokenProvider();
+
+        Assert.AreEqual(expected, provider.GetClearFilterHotkey());
+        Assert.IsEmpty(provider.GetFilterShortcuts());
+        Assert.IsEmpty(CustomFilterCatalog.Get().Rows);
+        Assert.IsEmpty(CustomFilterCatalog.Get().QueryPredicates);
+    }
+
+    [TestMethod]
+    public void Get_ClearFilterHotkeyChangeInvalidatesTheSnapshot()
+    {
+        var hotkey = "Alt+D1";
+        PluginSettingsService.GetSettingFunc = (_, key, fallback) =>
+            key == CustomFilterQueryTokenProvider.AllHotkeySettingKey ? hotkey : fallback;
+        var initial = CustomFilterCatalog.Get();
+        hotkey = "Alt+D2";
+
+        Assert.AreEqual("Alt+D1", CustomFilterCatalog.Get().ClearFilterHotkey);
+        PluginSettingsService.NotifySettingChanged(CustomFilterQueryTokenProvider.PluginId, CustomFilterQueryTokenProvider.AllHotkeySettingKey);
+        Assert.AreNotSame(initial, CustomFilterCatalog.Get());
+        Assert.AreEqual("Alt+D2", CustomFilterCatalog.Get().ClearFilterHotkey);
+
+        hotkey = "";
+        PluginSettingsService.NotifySettingChanged(CustomFilterQueryTokenProvider.PluginId, CustomFilterQueryTokenProvider.AllHotkeySettingKey);
+        Assert.IsNull(CustomFilterCatalog.Get().ClearFilterHotkey);
+    }
+
+    [TestMethod]
     public void Get_ReusesRowsAndCompiledPredicatesUntilRelevantSettingsChange()
     {
         var reads = 0;

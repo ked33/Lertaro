@@ -101,15 +101,26 @@ internal static class SearchFilterShortcutValidation
     internal static string? ValidatePending(IEnumerable<PluginInfoViewModel>? plugins, HotkeyPageSettings settings)
     {
         var filters = SearchFilterSession.GetShortcuts();
+        var clearHotkeys = SearchFilterSession.GetClearHotkeys().ToList();
+        var filterBindingsEdited = false;
         var customActions = ReadCustomActions(PluginSettingsService.GetSetting<object?>("Lertaro.Plugins.CustomActions", "Actions", null));
         foreach (var plugin in plugins ?? [])
         {
             if (!plugin.HasPendingConfigEdits) continue;
             foreach (var field in Walk(plugin.ConfigFields))
             {
+                if (!field.IsDirty) continue;
                 if (field.PluginId == "Lertaro.Plugins.CustomActions" && field.SchemaField.Key == "Actions")
                     customActions = ReadCustomActions(field.ArrayItems.Select(row => row.GetValue()).ToList());
+                if (field.PluginId == "Lertaro.Plugins.CoreExtensions" && field.SchemaField.Key == "CustomFilterAllHotkey")
+                {
+                    var saved = PluginSettingsService.GetSetting(field.PluginId, field.SchemaField.Key, field.SchemaField.DefaultValue as string ?? "");
+                    clearHotkeys.Remove(saved?.Trim() ?? "");
+                    clearHotkeys.Add(field.Value as string ?? "");
+                    filterBindingsEdited = true;
+                }
                 if (field.PluginId != "Lertaro.Plugins.CoreExtensions" || field.SchemaField.Key != "CustomFilters") continue;
+                filterBindingsEdited = true;
                 filters.Clear();
                 foreach (var row in field.ArrayItems)
                 {
@@ -120,13 +131,36 @@ internal static class SearchFilterShortcutValidation
                 }
             }
         }
-        return Validate(filters, hotkey =>
+        string? PendingReservedOwner(string hotkey)
         {
             var reserved = FindReservedOwner(hotkey, settings, includeCustomActions: false);
             if (reserved != null) return reserved;
             WpfUiHelper.TryParseHotkey(hotkey, out var key, out var mods);
             return customActions.FirstOrDefault(action => WpfUiHelper.MatchesHotkey(action.Hotkey, mods, key)).Title;
-        });
+        }
+        if (Validate(filters, PendingReservedOwner) is { } error) return error;
+        foreach (var hotkey in clearHotkeys)
+        {
+            // Existing defaults may overlap old bindings; unrelated edits must remain saveable.
+            if (!filterBindingsEdited && (PendingReservedOwner(hotkey) is not { } owner
+                || owner == FindReservedOwner(hotkey, UserSettings.Load().Hotkeys))) continue;
+            if (ValidateClearHotkey(hotkey, filterBindingsEdited ? filters : [], PendingReservedOwner) is { } clearError)
+                return clearError;
+        }
+        return null;
+    }
+
+    internal static string? ValidateClearHotkey(string? hotkey, IEnumerable<SearchFilterShortcut> filters,
+        Func<string, string?> reservedOwner)
+    {
+        if (string.IsNullOrWhiteSpace(hotkey)) return null;
+        var label = TranslationService.Get("CoreExtensions_Config_CustomFilters_AllHotkeyLabel");
+        if (!WpfUiHelper.TryParseHotkey(hotkey, out var key, out var mods) || mods == ModifierKeys.None)
+            return $"{label}: {Text("Invalid")}";
+        if (filters.Any(filter => WpfUiHelper.MatchesHotkey(filter.Hotkey, mods, key)))
+            return $"{label} ({HotkeyStringFormat.ToDisplayText(hotkey)}): {Text("DuplicateHotkey")}";
+        return reservedOwner(hotkey) is { } owner
+            ? $"{label} ({HotkeyStringFormat.ToDisplayText(hotkey)}): {Text("Conflict")} {owner}" : null;
     }
 
     private static IEnumerable<PluginConfigFieldViewModel> Walk(IEnumerable<PluginConfigFieldViewModel> fields)
@@ -134,7 +168,7 @@ internal static class SearchFilterShortcutValidation
         foreach (var field in fields)
         {
             yield return field;
-            if (field.IsGroup || field.IsObject)
+            if ((field.IsGroup || field.IsObject) && field.HasLoadedChildren)
                 foreach (var child in Walk(field.Children)) yield return child;
         }
     }

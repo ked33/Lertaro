@@ -12,6 +12,8 @@ public class CustomFilterQueryTokenProvider : IQueryTokenProvider
     public const string PluginId = "Lertaro.Plugins.CoreExtensions";
     public const string SettingKey = "CustomFilters";
     public const string PrefixSettingKey = "CustomFilterPrefix";
+    public const string AllHotkeySettingKey = "CustomFilterAllHotkey";
+    public const string DefaultAllHotkey = "Alt+D1";
 
     /// <summary>
     /// The storage key of the list this one replaced. It is no longer a settings field: its rows are folded
@@ -22,6 +24,8 @@ public class CustomFilterQueryTokenProvider : IQueryTokenProvider
     public string Name => TranslationService.Get("CoreExtensions_CustomFilterProvider_Name");
 
     public IEnumerable<SearchFilterShortcut> GetFilterShortcuts() => CustomFilterCatalog.Get().Shortcuts;
+
+    public string? GetClearFilterHotkey() => CustomFilterCatalog.Get().ClearFilterHotkey;
 
     public bool CanHandle(string token)
     {

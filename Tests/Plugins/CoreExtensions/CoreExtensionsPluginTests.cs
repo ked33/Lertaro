@@ -8,6 +8,22 @@ namespace Lertaro.Plugins.CoreExtensions.Tests;
 public sealed class CoreExtensionsPluginTests
 {
     [TestMethod]
+    public void GetConfigSchema_CustomFiltersGroupHasOptionalAllHotkeyBeforeFilterRules()
+    {
+        var fields = new CoreExtensionsPlugin().GetConfigSchema().Fields
+            .Single(field => field.Key == "CustomFiltersGroup").SubFields!;
+        var field = fields.Single(field => field.Key == CustomFilterQueryTokenProvider.AllHotkeySettingKey);
+
+        Assert.AreEqual(ConfigFieldType.Hotkey, field.FieldType);
+        Assert.AreEqual(CustomFilterQueryTokenProvider.DefaultAllHotkey, field.DefaultValue);
+        Assert.IsTrue(field.RequireModifier);
+        Assert.IsFalse(field.RequireNonEmpty);
+        Assert.IsTrue(fields.IndexOf(field) < fields.FindIndex(item => item.Key == CustomFilterQueryTokenProvider.SettingKey));
+        Assert.IsNotNull(field.LabelKey);
+        Assert.IsNotNull(field.DescriptionKey);
+    }
+
+    [TestMethod]
     public void GetConfigSchema_InlineSearchGroup_HasAutomaticWidthByDefault()
     {
         var group = new CoreExtensionsPlugin().GetConfigSchema().Fields

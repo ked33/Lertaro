@@ -216,6 +216,8 @@
   "CoreExtensions_Config_BuiltInZipFilterLabel": "アーカイブ",
   "CoreExtensions_CustomFilterProvider_Name": "カスタムフィルター (:@キーワード)",
   "CoreExtensions_Config_CustomFiltersGroupLabel": "カスタムフィルター",
+  "CoreExtensions_Config_CustomFilters_AllHotkeyLabel": "すべてに切り替えるショートカット",
+  "CoreExtensions_Config_CustomFilters_AllHotkeyDesc": "検索ウィンドウで「すべて」に切り替えるショートカットを設定します（既定: Alt+1）。空欄にすると無効になります。フィルターが同じショートカットを使用している場合は「すべて」が優先されるため、そのフィルターのショートカットを変更してください。",
   "CoreExtensions_Config_CustomFiltersLabel": "フィルタールール一覧",
   "CoreExtensions_Config_CustomFiltersDesc": "項目の分類を一覧にしたもので、二つの使い方を共有します：検索ボックスで :@<キーワード>（例 :@doc）と入力する方法、そして「フィルター行として表示」をオンにしてクリックできる行にする方法で、後者は全文検索ウィンドウのサイドバーとクイックウィンドウの種類フィルターバーの両方に出ます。ルールでは @<キーワード> で他の項目を参照できます。",
   "CoreExtensions_Config_CustomFilters_EnabledLabel": "有効化",

@@ -187,6 +187,53 @@ public sealed class SearchViewModelTests
         Assert.AreSame(accepted, Assert.ContainsSingle(vm.FilteredResults));
     }
 
+    [TestMethod]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    [DataRow(true, false)]
+    public void ClearShortcut_ClearsTypeAndSessionButPreservesOtherGroupsAndExplicitTokens(bool useShortcut, bool visibleRow)
+    {
+        using var vm = new SearchViewModel();
+        vm.DynamicSidebarGroups.Clear();
+        var types = AddGroup(vm, "Type", "folder", visibleRow ? "links" : "documents");
+        var dates = AddGroup(vm, "Date", "today");
+        var sizes = AddGroup(vm, "Size", "large");
+        dates.Items[0].SetSelectedSilently(true);
+        sizes.Items[0].SetSelectedSilently(true);
+        vm.AdvancedQuery = ":@pdf";
+        if (useShortcut) vm.ApplyFilterShortcut(new("lnk", "Alt+D2", "@lnk", "*.lnk") { CategoryId = "links" }, refresh: false);
+        else
+        {
+            types.Items[0].SetSelectedSilently(true);
+            types.Items[1].SetSelectedSilently(true);
+        }
+
+        vm.ClearFilterShortcut();
+
+        Assert.IsFalse(types.HasSelection);
+        Assert.IsFalse(vm.FilterSession.IsActive);
+        Assert.IsTrue(dates.Items[0].IsSelected);
+        Assert.IsTrue(sizes.Items[0].IsSelected);
+        Assert.AreEqual(":@pdf", vm.AdvancedQuery);
+        CollectionAssert.AreEqual(new[] { "@pdf" }, vm.FilterSession.WithTokens(["@pdf"]).ToArray());
+    }
+
+    [TestMethod]
+    public void ClearShortcut_AlreadyAllDoesNotCancelSearchOrRefreshResults()
+    {
+        using var vm = new SearchViewModel();
+        vm.DynamicSidebarGroups.Clear();
+        vm.SetQueryRunning(true);
+        var result = new AppSearchResult { Name = "report.txt" };
+        vm.FilteredResults.Add(result);
+
+        vm.ClearFilterShortcut();
+        vm.ClearFilterShortcut();
+
+        Assert.IsTrue(vm.IsSearching);
+        Assert.AreSame(result, Assert.ContainsSingle(vm.FilteredResults));
+    }
+
     private static DynamicSidebarGroupViewModel AddGroup(SearchViewModel vm, string id, params string[] items)
     {
         var group = new DynamicSidebarGroupViewModel(new()

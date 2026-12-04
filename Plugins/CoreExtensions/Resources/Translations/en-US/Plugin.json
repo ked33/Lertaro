@@ -216,6 +216,8 @@
   "CoreExtensions_Config_BuiltInZipFilterLabel": "Archives",
   "CoreExtensions_CustomFilterProvider_Name": "Custom Filters (:@keyword)",
   "CoreExtensions_Config_CustomFiltersGroupLabel": "Custom Filters",
+  "CoreExtensions_Config_CustomFilters_AllHotkeyLabel": "Switch to All shortcut",
+  "CoreExtensions_Config_CustomFilters_AllHotkeyDesc": "Customize the shortcut for switching to All in search windows (default: Alt+1). Leave empty to disable. If a filter uses the same shortcut, All takes priority; change that filter's shortcut to keep using it.",
   "CoreExtensions_Config_CustomFiltersLabel": "Filter Rules",
   "CoreExtensions_Config_CustomFiltersDesc": "One list of entry categories, used both ways: type :@<keyword> in the search box (for example :@doc), or turn on Show as a filter row to make it a clickable row, which puts it in the full window's sidebar and the quick window's type filter bar at the same time. A rule may reference another entry with @<keyword>.",
   "CoreExtensions_Config_CustomFilters_EnabledLabel": "Enabled",

@@ -216,6 +216,8 @@
   "CoreExtensions_Config_BuiltInZipFilterLabel": "压缩包",
   "CoreExtensions_CustomFilterProvider_Name": "自定义过滤器 (:@关键字)",
   "CoreExtensions_Config_CustomFiltersGroupLabel": "自定义过滤器",
+  "CoreExtensions_Config_CustomFilters_AllHotkeyLabel": "切换到全部的快捷键",
+  "CoreExtensions_Config_CustomFilters_AllHotkeyDesc": "在搜索窗口切换到“全部”的快捷键，默认为 Alt+1，可自定义或留空禁用。若某个过滤器使用相同快捷键，“全部”优先生效，可调整该过滤器的快捷键。",
   "CoreExtensions_Config_CustomFiltersLabel": "过滤器规则列表",
   "CoreExtensions_Config_CustomFiltersDesc": "这是一张条目分类表，两种用法共用：在搜索框输入 :@<关键字>（例如 :@doc）；或勾选“显示为筛选行”让它成为可点击的行，同时出现在完整搜索窗口的侧栏和快速窗口的类型筛选栏。规则里可以用 @<关键字> 引用其他条目。",
   "CoreExtensions_Config_CustomFilters_EnabledLabel": "是否启用",

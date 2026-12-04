@@ -216,6 +216,8 @@
   "CoreExtensions_Config_BuiltInZipFilterLabel": "Comprimidos",
   "CoreExtensions_CustomFilterProvider_Name": "Filtros personalizados (:@palabra_clave)",
   "CoreExtensions_Config_CustomFiltersGroupLabel": "Filtros personalizados",
+  "CoreExtensions_Config_CustomFilters_AllHotkeyLabel": "Atajo para cambiar a Todo",
+  "CoreExtensions_Config_CustomFilters_AllHotkeyDesc": "Personaliza el atajo para cambiar a Todo en las ventanas de búsqueda (predeterminado: Alt+1). Déjalo vacío para desactivarlo. Si un filtro usa el mismo atajo, Todo tiene prioridad; cambia el atajo de ese filtro para seguir utilizándolo.",
   "CoreExtensions_Config_CustomFiltersLabel": "Reglas de filtro",
   "CoreExtensions_Config_CustomFiltersDesc": "Una sola lista de categorías de entrada, usada de dos maneras: escribe :@<palabra_clave> en el cuadro de búsqueda (por ejemplo :@doc), o activa Mostrar como fila de filtro para que sea una fila clicable, que aparece a la vez en la barra lateral de la ventana completa y en la barra de filtros por tipo de la ventana rápida. Las reglas pueden referirse a otras entradas con @<palabra_clave>.",
   "CoreExtensions_Config_CustomFilters_EnabledLabel": "Habilitado",
