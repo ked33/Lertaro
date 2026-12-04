@@ -1,4 +1,5 @@
 using Lertaro.Core.IndexV2.Search;
+using Lertaro.PluginSdk.Helpers;
 
 namespace Lertaro.Core.Tests.IndexV2.Search;
 

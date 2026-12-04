@@ -1,5 +1,6 @@
 using Lertaro.Core.IndexV2.Space;
 using Lertaro.Core.Wire;
+using Lertaro.PluginSdk.Helpers;
 
 namespace Lertaro.Core.Tests.Wire;
 
