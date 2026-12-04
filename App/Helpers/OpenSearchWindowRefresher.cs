@@ -28,8 +28,8 @@ internal static class OpenSearchWindowRefresher
             session?.Reconcile();
             if (window.DataContext is SearchViewModel full)
             {
-                full.RebuildSidebarFilters();
-                if (hadFilter) full.PerformSearch(full.AdvancedQuery);
+                full.RebuildSidebarFilters(refreshResults: !hadFilter);
+                if (hadFilter) full.ApplyFilterShortcut(session?.Active);
             }
             if (window.DataContext is not QuickSearchViewModel quickVm)
                 continue;
@@ -38,6 +38,7 @@ internal static class OpenSearchWindowRefresher
             // The quick window's filter bar is the plugin's type settings, and a save is exactly when those
             // stop being what the bar shows.
             quickVm.RebuildCategoryTabs();
+            if (hadFilter) quickVm.ApplyFilterShortcut(session?.Active, refresh: false);
 
             // Re-run the live query so favorite/history-weighted rows re-read the saved settings.
             // An empty box has nothing to re-run: its empty state contains no favorites content.

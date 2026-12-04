@@ -214,16 +214,17 @@ public static class AppWindowManager
             if (existing == null)
             {
                 var opened = new SearchWindow(query, restorePreview, seedRows);
-                if (opened.DataContext is Lertaro.App.ViewModels.Search.SearchViewModel openedModel) openedModel.FilterSession.Set(filter);
+                if (filter != null && opened.DataContext is ViewModels.Search.SearchViewModel openedModel)
+                    openedModel.ApplyFilterShortcut(filter);
                 ShowAndActivateSearchWindow(opened, bringToFront: false);
                 return;
             }
 
             if (seedRows != null)
                 existing.HandOffQuickSearchResults(seedRows);
-            if (existing.DataContext is Lertaro.App.ViewModels.Search.SearchViewModel model) model.FilterSession.Set(filter, refresh: false);
+            if (existing.DataContext is ViewModels.Search.SearchViewModel model) model.ApplyFilterShortcut(filter, refresh: false);
             existing.SearchTextBox.Text = query;
-            if (existing.DataContext is Lertaro.App.ViewModels.Search.SearchViewModel refreshed) refreshed.PerformSearch(query);
+            if (existing.DataContext is ViewModels.Search.SearchViewModel refreshed) refreshed.PerformSearch(query);
             if (SearchInputHelper.ShouldSelectCarriedText(query, UserSettings.Load().SearchWindow.KeepSearchText))
                 existing.SearchTextBox.SelectAll();
             else

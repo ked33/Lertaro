@@ -94,6 +94,18 @@ public sealed class CategoryFilterBarTests
         Assert.IsFalse(host.Bar.IsMenuOpen);
     }
 
+    [StaTestMethod]
+    public void ClickingAlreadySelectedAllStillInvokesItToClearAnUnlistedShortcut()
+    {
+        using var host = new BarHost(2);
+        SidebarFilterItem? invoked = null;
+        host.Bar.ItemInvoked += item => invoked = item;
+        var all = Assert.IsInstanceOfType<System.Windows.Controls.Primitives.ToggleButton>(host.Bar.FindName("AllButton"));
+        all.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        Assert.AreSame(host.Items[0], invoked);
+        Assert.AreSame(host.Items[0], host.Bar.SelectedItem);
+    }
+
     private static void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
 
     private sealed class BarHost : IDisposable

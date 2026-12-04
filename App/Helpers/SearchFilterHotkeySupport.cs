@@ -18,14 +18,18 @@ internal static class SearchFilterHotkeySupport
     internal static bool TryHandle(System.Windows.Input.KeyEventArgs e, ISearchWindow window)
     {
         if (window.IsInActionsMode || window is not Window { IsActive: true } host
-            || GetSession(host.DataContext) is not { } session || Keyboard.Modifiers == ModifierKeys.None)
+            || GetSession(host.DataContext) == null || Keyboard.Modifiers == ModifierKeys.None)
             return false;
         var key = WpfUiHelper.GetActualKey(e);
         var shortcuts = SearchFilterSession.GetShortcuts();
-        var match = shortcuts.FirstOrDefault(f => WpfUiHelper.MatchesHotkey(f.Hotkey, Keyboard.Modifiers, key));
+        var match = SearchFilterSession.FindShortcut(key, Keyboard.Modifiers, shortcuts);
         if (match == null || SearchFilterShortcutValidation.FindReservedOwner(match.Hotkey, UserSettings.Load().Hotkeys) != null)
             return false;
-        if (!session.TryToggle(key, Keyboard.Modifiers, e.IsRepeat, shortcuts)) return false;
+        if (!e.IsRepeat)
+        {
+            if (host.DataContext is QuickSearchViewModel quick) quick.ToggleFilterShortcut(match);
+            else if (host.DataContext is SearchViewModel full) full.ToggleFilterShortcut(match);
+        }
         e.Handled = true;
         return true;
     }

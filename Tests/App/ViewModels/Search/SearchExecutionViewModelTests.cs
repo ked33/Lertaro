@@ -173,6 +173,78 @@ public sealed class SearchExecutionViewModelTests
         Assert.AreEqual("Folder", vm.DynamicSidebarGroups.Single(g => g.Id == "Type").Items.Single(row => row.IsSelected).Id);
     }
 
+    [TestMethod]
+    public void Shortcut_SelectsItsRowAndSecondPressClearsBothStates()
+    {
+        _providers.Add(new CustomRows());
+        using var vm = new QuickSearchViewModel();
+        // Exercise state changes without dispatching an index query from this unit test.
+        vm.Search.IsActionsMode = true;
+        var shortcut = new SearchFilterShortcut("lnk", "Alt+D1", "@lnk", "*.lnk") { CategoryId = "link" };
+
+        vm.ToggleFilterShortcut(shortcut);
+        Assert.AreEqual("link", vm.SelectedCategory.Id);
+        Assert.AreSame(shortcut, vm.FilterSession.Active);
+        Assert.IsNull(vm.ActiveCategoryFilter, "The mirrored row must not intersect a shortcut's rule again.");
+        Assert.IsNull(vm.ActiveCategoryFileTypeRule);
+        vm.ToggleFilterShortcut(shortcut);
+        Assert.AreSame(vm.Categories[0], vm.SelectedCategory);
+        Assert.IsFalse(vm.FilterSession.IsActive);
+
+        vm.SelectedCategory = vm.Categories.Single(row => row.Id == "link");
+        vm.ToggleFilterShortcut(shortcut);
+        Assert.AreSame(vm.Categories[0], vm.SelectedCategory, "A mouse-selected matching category also toggles off.");
+        Assert.IsFalse(vm.FilterSession.IsActive);
+    }
+
+    [TestMethod]
+    public void Shortcut_HiddenRowStillFiltersAndClickingAllClearsIt()
+    {
+        using var vm = new QuickSearchViewModel();
+        var shortcut = new SearchFilterShortcut("lnk", "Alt+D1", "@lnk", "*.lnk") { CategoryId = "missing" };
+        vm.ApplyFilterShortcut(shortcut, refresh: false);
+        Assert.AreSame(vm.Categories[0], vm.SelectedCategory);
+        Assert.IsTrue(vm.FilterSession.IsActive);
+        vm.SelectedCategory = vm.Categories[0];
+        Assert.IsFalse(vm.FilterSession.IsActive);
+        Assert.AreEqual(Visibility.Collapsed, vm.ResultsPanelVisibility);
+        CollectionAssert.AreEqual(new[] { "@lnk" }, vm.FilterSession.WithTokens(["@lnk"]).ToArray());
+    }
+
+    [TestMethod]
+    public void Shortcut_BarDisabledNeverForcesItVisible()
+    {
+        _providers.Add(new CustomRows());
+        _settings.SearchWindow.ShowCategoryFilter = false;
+        using var vm = new QuickSearchViewModel();
+        vm.ApplyFilterShortcut(new("lnk", "Alt+D1", "@lnk", "*.lnk") { CategoryId = "link" }, refresh: false);
+        Assert.IsTrue(vm.FilterSession.IsActive);
+        Assert.IsFalse(vm.Search.ShowCategoryBar);
+        Assert.AreSame(vm.Categories[0], vm.SelectedCategory);
+        vm.RebuildCategoryTabs();
+        Assert.IsTrue(vm.FilterSession.IsActive);
+        Assert.AreSame(vm.Categories[0], vm.SelectedCategory);
+    }
+
+    [TestMethod]
+    public void Shortcut_MouseCategoryReplacesSessionAndRebuildUsesUpdatedCategoryId()
+    {
+        _providers.Add(new CustomRows());
+        using var vm = new QuickSearchViewModel();
+        vm.Search.IsActionsMode = true;
+        var shortcut = new SearchFilterShortcut("lnk", "Alt+D1", "@lnk", "*.lnk") { CategoryId = "link" };
+        vm.ApplyFilterShortcut(shortcut, refresh: false);
+        vm.SelectedCategory = vm.Categories.Single(row => row.Id == "Folder");
+        Assert.IsFalse(vm.FilterSession.IsActive);
+        Assert.AreEqual("Folder", vm.SelectedCategory.Id);
+
+        vm.ApplyFilterShortcut(shortcut, refresh: false);
+        vm.FilterSession.Set(shortcut with { CategoryId = "text" }, refresh: false);
+        vm.RebuildCategoryTabs();
+        Assert.AreEqual("text", vm.SelectedCategory.Id);
+        Assert.IsTrue(vm.FilterSession.IsActive);
+    }
+
     private sealed class CustomRows : ISidebarFilterProvider
     {
         public List<SidebarFilterItem> Items { get; } =

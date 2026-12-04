@@ -35,6 +35,9 @@ public class PluginConfigField
     /// <summary>Opt in to a row cleanup action for host-managed Array fields that have a FilePath or
     /// FolderPath child: the action removes every row whose path is unreachable at the time it runs.</summary>
     public bool AllowClearInvalid { get; set; }
+    /// <summary>For object arrays, preserve the activation order of this Boolean child in a hidden
+    /// persisted key named childKey + "Order". New activations append; existing editors keep their order.</summary>
+    public string? ActivationOrderField { get; set; }
     /// <summary>For Hotkey fields: when true, single keys without modifier keys (Ctrl/Alt/Shift/Win) are rejected.</summary>
     public bool RequireModifier { get; set; }
     /// <summary>When true, saving this field with an empty/whitespace value falls back to <see cref="DefaultValue"/>

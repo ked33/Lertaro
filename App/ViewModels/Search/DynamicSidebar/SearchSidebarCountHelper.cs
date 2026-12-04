@@ -12,6 +12,7 @@ internal sealed class SearchSidebarCountHelper : IDisposable
     private readonly IReadOnlyList<DynamicSidebarItemViewModel> _items;
     private readonly IReadOnlyList<IReadOnlyList<Func<ISearchResult, bool>>> _predicates;
     private readonly Dispatcher _dispatcher;
+    private readonly Func<bool>? _ignoreTypeSelection;
     private SidebarFilterCountAccumulator _accumulator;
     private CancellationTokenSource _query = new();
     private Task _work = Task.CompletedTask;
@@ -21,9 +22,10 @@ internal sealed class SearchSidebarCountHelper : IDisposable
     private bool _disposed;
     internal Task PendingUpdate => _work;
 
-    public SearchSidebarCountHelper(IReadOnlyList<DynamicSidebarGroupViewModel> groups)
+    public SearchSidebarCountHelper(IReadOnlyList<DynamicSidebarGroupViewModel> groups, Func<bool>? ignoreTypeSelection = null)
     {
         _groups = groups;
+        _ignoreTypeSelection = ignoreTypeSelection;
         _items = groups.SelectMany(group => group.Items).ToList();
         _predicates = groups.Select(group =>
             (IReadOnlyList<Func<ISearchResult, bool>>)group.Items.Select(item => item.MatchPredicate).ToArray()).ToArray();
@@ -69,9 +71,11 @@ internal sealed class SearchSidebarCountHelper : IDisposable
     private void Queue(Action<SidebarFilterCountAccumulator> update, bool publish)
     {
         if (_disposed || _items.Count == 0) return;
+        var ignoreTypes = _ignoreTypeSelection?.Invoke() == true;
         var selected = _groups.Select(group =>
-            (IReadOnlyList<Func<ISearchResult, bool>>)group.Items.Where(item => item.IsSelected)
-                .Select(item => item.MatchPredicate).ToArray()).ToArray();
+            (IReadOnlyList<Func<ISearchResult, bool>>)(ignoreTypes && group.IsTypeGroup
+                ? Array.Empty<Func<ISearchResult, bool>>()
+                : group.Items.Where(item => item.IsSelected).Select(item => item.MatchPredicate).ToArray())).ToArray();
         var version = publish ? Interlocked.Increment(ref _version) : Volatile.Read(ref _version);
         var token = _query.Token;
         var accumulator = _accumulator;

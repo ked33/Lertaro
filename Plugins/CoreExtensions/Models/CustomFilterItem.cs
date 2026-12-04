@@ -34,6 +34,9 @@ public class CustomFilterItem
     /// what keeps the six built-in keywords from duplicating the built-in rows that are already on.
     /// </summary>
     public bool ShowAsRow { get; set; }
+    /// <summary>Persisted activation sequence. Zero denotes a legacy row without ordering metadata.</summary>
+    [JsonConverter(typeof(CustomFilterOrderConverter))]
+    public long ShowAsRowOrder { get; set; }
 
     public string Rule { get; set; } = string.Empty;
 

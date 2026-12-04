@@ -234,6 +234,7 @@ public class CoreExtensionsPlugin : IPlugin, IActionProvider, IConfigurable
                         DescriptionKey = "CoreExtensions_Config_CustomFiltersDesc",
                         FieldType = ConfigFieldType.Array,
                         DefaultValue = Providers.QueryTokens.CustomFilterQueryTokenProvider.DefaultFiltersSchema(),
+                        ActivationOrderField = "ShowAsRow",
                         SubFields = new List<PluginConfigField>
                         {
                             new PluginConfigField

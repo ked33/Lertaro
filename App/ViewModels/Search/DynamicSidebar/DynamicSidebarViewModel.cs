@@ -45,6 +45,15 @@ public class DynamicSidebarGroupViewModel : ViewModelBase
     }
 
     public bool HasSelection => Items.Any(i => i.IsSelected);
+    internal bool IsTypeGroup => string.Equals(Id, "Type", StringComparison.OrdinalIgnoreCase);
+
+    internal void SelectOnlySilently(string? itemId)
+    {
+        var changed = false;
+        foreach (var item in Items)
+            changed |= item.SetSelectedSilently(itemId != null && item.Id == itemId);
+        if (changed) OnPropertyChanged(nameof(HasSelection));
+    }
 
     // Combines every currently-selected item's predicate with OR: a result survives if it matches ANY
     // of them. Null (not an identity no-op) when nothing is selected, so the caller can tell "this
@@ -82,7 +91,7 @@ public class DynamicSidebarGroupViewModel : ViewModelBase
             }
         }
         OnPropertyChanged(nameof(HasSelection));
-        _mainVm.OnDynamicFilterChanged();
+        _mainVm.OnDynamicFilterChanged(this);
     }
 
     private ICommand? _clearCommand;
@@ -98,7 +107,7 @@ public class DynamicSidebarGroupViewModel : ViewModelBase
             return;
 
         OnPropertyChanged(nameof(HasSelection));
-        _mainVm.OnDynamicFilterChanged();
+        _mainVm.OnDynamicFilterChanged(this);
     }
 }
 

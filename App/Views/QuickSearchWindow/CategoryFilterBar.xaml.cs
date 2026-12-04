@@ -38,6 +38,7 @@ public partial class CategoryFilterBar : UserControl
     private bool _scrollPending;
     public bool IsMenuOpen => _popup?.IsOpen == true;
     public event EventHandler? ReturnFocusRequested;
+    public event Action<SidebarFilterItem>? ItemInvoked;
 
     public CategoryFilterBar()
     {
@@ -92,6 +93,14 @@ public partial class CategoryFilterBar : UserControl
     {
         SetCurrentValue(SelectedItemProperty, AllButton.Content);
         SynchronizeSelection();
+        if (AllButton.Content is SidebarFilterItem all) ItemInvoked?.Invoke(all);
+    }
+
+    private void CategoryList_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject source
+            && ItemsControl.ContainerFromElement(CategoryList, source) is ListBoxItem { Content: SidebarFilterItem item })
+            ItemInvoked?.Invoke(item);
     }
 
     private void CategoryList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -132,6 +141,7 @@ public partial class CategoryFilterBar : UserControl
             _menu.ItemChosen += selected =>
             {
                 SetCurrentValue(SelectedItemProperty, selected);
+                ItemInvoked?.Invoke(selected);
                 CloseMenu();
                 ReturnFocusRequested?.Invoke(this, EventArgs.Empty);
             };
@@ -152,7 +162,7 @@ public partial class CategoryFilterBar : UserControl
         _popup.IsOpen = true;
     }
 
-    public void CloseMenu() { _popup?.IsOpen = false; }
+    public void CloseMenu() => _popup?.IsOpen = false;
 
     public void HandleMenuKeyDown(KeyEventArgs e) => _menu?.HandleNavigationKey(e);
 

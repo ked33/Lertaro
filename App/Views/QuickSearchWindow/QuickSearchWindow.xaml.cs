@@ -370,4 +370,6 @@ public partial class QuickSearchWindow : Window, ISearchWindow, IHasVisibleConte
     }
 
     private void CategoryBar_ReturnFocusRequested(object? sender, EventArgs e) => TxtSearch.Focus();
+    private void CategoryBar_ItemInvoked(PluginSdk.Abstractions.Plugins.SidebarFilterItem item)
+        => _viewModel.SelectedCategory = item;
 }

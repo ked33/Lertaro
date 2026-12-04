@@ -57,6 +57,7 @@
         <ListBox x:Name="CategoryList" Grid.Column="1" Background="Transparent" BorderThickness="0" Padding="0"
                  Focusable="False" ItemContainerStyle="{StaticResource CategoryItem}" ItemTemplate="{StaticResource CategoryLabel}"
                  SelectionChanged="CategoryList_SelectionChanged" ScrollViewer.ScrollChanged="CategoryList_ScrollChanged"
+                 MouseLeftButtonUp="CategoryList_MouseLeftButtonUp"
                  VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                  VirtualizingPanel.ScrollUnit="Pixel" ScrollViewer.CanContentScroll="True">
             <ListBox.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ListBox.ItemsPanel>

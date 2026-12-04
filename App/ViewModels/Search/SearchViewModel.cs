@@ -10,6 +10,7 @@ using Lertaro.Core.Services.Search;
 
 using Lertaro.App.Services.Plugin;
 using Lertaro.App.ViewModels.Search.DynamicSidebar;
+using Lertaro.PluginSdk.Abstractions.Plugins;
 namespace Lertaro.App.ViewModels.Search;
 
 public class SearchViewModel : ViewModelBase, IDisposable
@@ -209,7 +210,8 @@ public class SearchViewModel : ViewModelBase, IDisposable
             DynamicSidebarGroups.Add(group);
         }
         if (DynamicSidebarGroups.Count > 0) DynamicSidebarGroups[0].IsFirst = true;
-        _sidebarCountHelper = new SearchSidebarCountHelper(DynamicSidebarGroups);
+        if (FilterSession.Active != null) SynchronizeShortcutSelection(FilterSession.Active);
+        _sidebarCountHelper = new SearchSidebarCountHelper(DynamicSidebarGroups, () => FilterSession.IsActive);
         if (refreshResults)
         {
             _sidebarCountHelper.Replace(_allResults);
@@ -221,6 +223,29 @@ public class SearchViewModel : ViewModelBase, IDisposable
     // remain in _allResults, but a selected type (e.g. "文件") excludes them from the displayed projection.
     internal bool IsTypeFilterSelected =>
         DynamicSidebarGroups.Any(g => string.Equals(g.Id, "Type", StringComparison.OrdinalIgnoreCase) && g.HasSelection);
+
+    internal void ToggleFilterShortcut(SearchFilterShortcut filter)
+    {
+        var selected = DynamicSidebarGroups.Where(group => group.IsTypeGroup)
+            .SelectMany(group => group.Items).Where(item => item.IsSelected).Take(2).ToArray();
+        var clear = string.Equals(FilterSession.Active?.Token, filter.Token, StringComparison.OrdinalIgnoreCase)
+            || filter.CategoryId != null && selected.Length == 1 && selected[0].Id == filter.CategoryId;
+        ApplyFilterShortcut(clear ? null : filter);
+    }
+
+    internal void ApplyFilterShortcut(SearchFilterShortcut? filter, bool refresh = true)
+    {
+        FilterSession.Set(filter, refresh: false);
+        SynchronizeShortcutSelection(filter);
+        if (refresh) RefreshFilterSearch();
+    }
+
+    private void SynchronizeShortcutSelection(SearchFilterShortcut? filter)
+    {
+        foreach (var group in DynamicSidebarGroups.Where(group => group.IsTypeGroup))
+            group.SelectOnlySilently(filter?.CategoryId);
+    }
+
     private void RefreshFilterSearch()
     {
         _refreshKeepsViewport = false;
@@ -319,7 +344,19 @@ public class SearchViewModel : ViewModelBase, IDisposable
         ApplyFiltersAndRender(extendsContent: false, unchangedPrefix: 0);
     }
 
-    public void OnDynamicFilterChanged() { _sidebarCountHelper?.Recalculate(); ApplyFiltersAndRender(extendsContent: false, unchangedPrefix: 0); }
+    public void OnDynamicFilterChanged(DynamicSidebarGroupViewModel? group = null)
+    {
+        if (group?.IsTypeGroup == true && FilterSession.IsActive)
+        {
+            // The old query was narrowed by the shortcut before results arrived. Fetch again before
+            // applying the user's new sidebar selection, otherwise deselecting cannot restore rows.
+            FilterSession.Set(null, refresh: false);
+            RefreshFilterSearch();
+            return;
+        }
+        _sidebarCountHelper?.Recalculate();
+        ApplyFiltersAndRender(extendsContent: false, unchangedPrefix: 0);
+    }
     private readonly DynamicFilterCoordinator _dynamicFilterCoordinator = new();
     internal Task PendingFilter { get; private set; } = Task.CompletedTask;
 
@@ -341,6 +378,9 @@ public class SearchViewModel : ViewModelBase, IDisposable
     {
         if (_allResults == null) return;
         var activeFilters = DynamicSidebarGroups
+            // A shortcut's row is a selection indicator. Its rule already ran in the search pipeline;
+            // applying the row predicate again can differ when the row references a disabled filter.
+            .Where(group => !FilterSession.IsActive || !group.IsTypeGroup)
             .Select(g => g.CombinedPredicate)
             .Where(p => p != null)
             .Select(p => p!)
@@ -351,7 +391,7 @@ public class SearchViewModel : ViewModelBase, IDisposable
         // query, on the append that adds them -- every streaming paint before that was paying the copy to
         // filter a list that had nothing in it to filter.
         _filterSource = _allResults;
-        if (IsTypeFilterSelected && _allResultsHoldContentRows)
+        if (!FilterSession.IsActive && IsTypeFilterSelected && _allResultsHoldContentRows)
             activeFilters.Add(row => row is not AppSearchResult { IsFullSearchFileResult: true });
         var sortColumn = _currentSortColumn;
         var ascending = _isSortAscending;

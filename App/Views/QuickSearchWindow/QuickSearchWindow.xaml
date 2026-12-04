@@ -62,6 +62,7 @@
                                      ItemsSource="{Binding Categories}"
                                      SelectedItem="{Binding SelectedCategory, Mode=TwoWay}"
                                      ReturnFocusRequested="CategoryBar_ReturnFocusRequested"
+                                     ItemInvoked="CategoryBar_ItemInvoked"
                                      Visibility="{Binding CategoryBarVisibility}"/>
 
             <!-- ═══════════ 3. Separator ═══════════ -->

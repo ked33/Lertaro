@@ -37,6 +37,7 @@ public class SearchExecutionViewModel : ViewModelBase, IDisposable
     public SearchExecutionViewModel(QuickSearchViewModel mainVm, SearchService searchService)
     {
         _mainVm = mainVm;
+        _showCategoryBar = Core.UserSettings.Load().SearchWindow.ShowCategoryFilter;
         // The list's own first row, not a second 全部 of the same shape: the bar selects by reference, so a
         // look-alike would leave the row with nothing selected and no underline on the first paint.
         _selectedCategory = _categories[0];
@@ -149,7 +150,18 @@ public class SearchExecutionViewModel : ViewModelBase, IDisposable
     public SidebarFilterItem SelectedCategory
     {
         get => _selectedCategory;
-        set => SetCategory(value, refresh: true);
+        set
+        {
+            if (value == null) return;
+            var hadShortcut = _mainVm.FilterSession.IsActive;
+            _mainVm.FilterSession.Set(null, refresh: false);
+            if (hadShortcut)
+            {
+                SetCategory(value, refresh: false);
+                if (!IsActionsMode) _dispatcher.PerformSearch(_lastQuery);
+            }
+            else SetCategory(value, refresh: true);
+        }
     }
 
     private void SetCategory(SidebarFilterItem category, bool refresh)
@@ -169,10 +181,16 @@ public class SearchExecutionViewModel : ViewModelBase, IDisposable
     /// handing <c>_ =&gt; true</c> downstream would silently disable the cap.
     /// </summary>
     public Func<ISearchResult, bool>? ActiveCategoryFilter =>
-        ReferenceEquals(_selectedCategory, _categories[0]) ? null : _selectedCategory.MatchPredicate;
+        _mainVm.FilterSession.IsActive || ReferenceEquals(_selectedCategory, _categories[0]) ? null : _selectedCategory.MatchPredicate;
 
     public string? ActiveCategoryFileTypeRule =>
-        ReferenceEquals(_selectedCategory, _categories[0]) ? null : _selectedCategory.FileTypeRule;
+        _mainVm.FilterSession.IsActive || ReferenceEquals(_selectedCategory, _categories[0]) ? null : _selectedCategory.FileTypeRule;
+
+    // A shortcut owns the search rule; its row is a visual selection, not a second intersected rule.
+    internal void SynchronizeFilterShortcut(SearchFilterShortcut? shortcut) => SetCategory(
+        ShowCategoryBar && shortcut?.CategoryId is { } id
+            ? _categories.FirstOrDefault(row => row.Id == id) ?? _categories[0]
+            : _categories[0], refresh: false);
 
     /// <summary>Puts the bar back on 全部, the way a window that was only just opened reads.</summary>
     public void ResetCategoryFilter() => SetCategory(_categories[0], refresh: false);
@@ -193,7 +211,8 @@ public class SearchExecutionViewModel : ViewModelBase, IDisposable
         if (_categories.Count == rebuilt.Count && _categories[0].DisplayName == rebuilt[0].DisplayName
             && _categories.Skip(1).SequenceEqual(rebuilt.Skip(1)))
         {
-            if (!_showCategoryBar) ResetCategoryFilter();
+            if (_mainVm.FilterSession.Active is { } shortcut) SynchronizeFilterShortcut(shortcut);
+            else if (!_showCategoryBar) ResetCategoryFilter();
             return;
         }
 
@@ -201,8 +220,9 @@ public class SearchExecutionViewModel : ViewModelBase, IDisposable
         // user mid-filter must not be bounced to 全部 because the list was refreshed under them.
         // A HIDDEN bar is the exception: keeping a filter it applied would leave the user no control to clear
         // it, so hiding the bar puts it back on 全部.
+        var selectedId = _mainVm.FilterSession.Active is { } active ? active.CategoryId : _selectedCategory.Id;
         var keep = _showCategoryBar
-            ? rebuilt.FirstOrDefault(row => row.Id == _selectedCategory.Id) ?? rebuilt[0]
+            ? rebuilt.FirstOrDefault(row => row.Id == selectedId) ?? rebuilt[0]
             : rebuilt[0];
         _categories = rebuilt;
         OnPropertyChanged(nameof(Categories));

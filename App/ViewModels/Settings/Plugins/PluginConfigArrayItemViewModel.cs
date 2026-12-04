@@ -8,6 +8,10 @@ namespace Lertaro.App.ViewModels.Settings.Plugins;
 public class PluginConfigArrayItemViewModel : ViewModelBase
 {
     private readonly PluginConfigFieldViewModel _parent;
+    private PluginConfigFieldViewModel? _activationField;
+    private bool _wasActivationEnabled;
+    internal long ActivationOrder { get; set; }
+    internal bool IsActivationEnabled => _activationField?.LocalValueStore is true;
 
     public ObservableCollection<PluginConfigFieldViewModel> Children { get; } = new();
 
@@ -65,6 +69,22 @@ public class PluginConfigArrayItemViewModel : ViewModelBase
                 };
                 Children.Add(subFieldVM);
             }
+
+            if (PluginConfigActivationOrder.FieldKey(parent.SchemaField) is { } activationKey)
+            {
+                _activationField = Children.Single(child => child.SchemaField.Key == activationKey);
+                _wasActivationEnabled = IsActivationEnabled;
+                dict.TryGetValue(activationKey + "Order", out var order);
+                ActivationOrder = IsActivationEnabled ? PluginConfigActivationOrder.Read(ConfigValueHelper.UnpackValue(order)) : 0;
+                // Subscribe after loading: repeated bindings and initial values do not count as activations.
+                _activationField.PropertyChanged += (_, e) =>
+                {
+                    if (e.PropertyName != nameof(PluginConfigFieldViewModel.Value)
+                        || _wasActivationEnabled == IsActivationEnabled) return;
+                    _wasActivationEnabled = IsActivationEnabled;
+                    PluginConfigActivationOrder.Append(this, _parent.ArrayItems);
+                };
+            }
         }
         else
         {
@@ -103,6 +123,7 @@ public class PluginConfigArrayItemViewModel : ViewModelBase
         {
             dict[child.SchemaField.Key] = child.LocalValueStore;
         }
+        if (_activationField != null) dict[_activationField.SchemaField.Key + "Order"] = ActivationOrder;
         return dict;
     }
 }

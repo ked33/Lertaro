@@ -56,7 +56,7 @@ internal sealed class PluginConfigArrayFieldSupport
                 }
             }
 
-            if (!hasAnyVal && rawSetting != null)
+            if (!hasAnyVal && rawSetting != null && PluginConfigActivationOrder.FieldKey(_field.SchemaField) == null)
                 list = _field.SchemaField.DefaultValue as System.Collections.IEnumerable;
 
             if (list != null)
@@ -66,6 +66,11 @@ internal sealed class PluginConfigArrayFieldSupport
             }
         }
 
+        if (PluginConfigActivationOrder.FieldKey(_field.SchemaField) != null)
+        {
+            PluginConfigActivationOrder.Normalize(_field.ArrayItems);
+            _field.SetRawLocalValue(_field.ArrayItems.Select(item => item.GetValue()).ToList());
+        }
         _field.SelectedArrayItem = _field.ArrayItems.FirstOrDefault();
     }
 
@@ -84,7 +89,7 @@ internal sealed class PluginConfigArrayFieldSupport
             newItem = string.Empty;
         }
 
-        AddArrayItemViewModel(newItem);
+        AddArrayItemViewModel(newItem, newActivation: true);
         _field.SelectedArrayItem = _field.ArrayItems[^1];
         SaveArrayFromChildren();
     }
@@ -105,7 +110,7 @@ internal sealed class PluginConfigArrayFieldSupport
         if (value is IDictionary<string, object> fields)
             value = new Dictionary<string, object>(fields, StringComparer.OrdinalIgnoreCase);
 
-        AddArrayItemViewModel(value);
+        AddArrayItemViewModel(value, newActivation: true);
         _field.SelectedArrayItem = _field.ArrayItems[^1];
         SaveArrayFromChildren();
     }
@@ -113,8 +118,11 @@ internal sealed class PluginConfigArrayFieldSupport
     internal byte[] ExportEntry()
     {
         if (!_field.CanExportEntry) throw new InvalidOperationException("No transferable entry selected.");
-        return PluginConfigEntryTransfer.Export(_field.PluginId, _field.PluginVersion,
-            _field.SchemaField, _field.SelectedArrayItem!.GetValue());
+        var value = _field.SelectedArrayItem!.GetValue();
+        // Activation position belongs to this list, not to a portable entry imported elsewhere.
+        if (PluginConfigActivationOrder.FieldKey(_field.SchemaField) is { } key
+            && value is Dictionary<string, object?> values) values.Remove(key + "Order");
+        return PluginConfigEntryTransfer.Export(_field.PluginId, _field.PluginVersion, _field.SchemaField, value);
     }
 
     internal string ImportEntry(ReadOnlyMemory<byte> json)
@@ -133,7 +141,7 @@ internal sealed class PluginConfigArrayFieldSupport
                 && WpfUiHelper.TryParseHotkey(imported, out var key, out var modifiers)
                 && WpfUiHelper.MatchesHotkey(existing, modifiers, key);
         }));
-        AddArrayItemViewModel(value);
+        AddArrayItemViewModel(value, newActivation: true);
         _field.SelectedArrayItem = _field.ArrayItems[^1];
         SaveArrayFromChildren();
         return duplicate || _field.SelectedArrayItem.Children.Any(c => !string.IsNullOrEmpty(c.ConflictWarning))
@@ -159,7 +167,7 @@ internal sealed class PluginConfigArrayFieldSupport
         }
     }
 
-    private void AddArrayItemViewModel(object? itemValue)
+    private void AddArrayItemViewModel(object? itemValue, bool newActivation = false)
     {
         PluginConfigArrayItemViewModel? itemVM = null;
         itemVM = new PluginConfigArrayItemViewModel(_field, itemValue,
@@ -175,6 +183,7 @@ internal sealed class PluginConfigArrayFieldSupport
             onMoveUp: () => MoveArrayItem(itemVM!, -1),
             onMoveDown: () => MoveArrayItem(itemVM!, 1));
         _field.ArrayItems.Add(itemVM);
+        if (newActivation) PluginConfigActivationOrder.Append(itemVM, _field.ArrayItems);
     }
 
     // Backs both the master list's Move Up/Down buttons and (indirectly, via the same underlying

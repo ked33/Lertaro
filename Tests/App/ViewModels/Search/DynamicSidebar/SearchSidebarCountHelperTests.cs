@@ -45,6 +45,33 @@ public sealed class SearchSidebarCountHelperTests
         Assert.AreEqual(0, group.Items[0].Count);
     }
 
+    [TestMethod]
+    public void ShortcutHighlight_DoesNotNarrowOtherGroupCountsAgain()
+    {
+        using var vm = new SearchViewModel();
+        var types = new DynamicSidebarGroupViewModel(new()
+        {
+            Id = "Type", Items = [new() { Id = "links", MatchPredicate = _ => false }]
+        }, vm);
+        var dates = new DynamicSidebarGroupViewModel(new()
+        {
+            Id = "Date", Items = [new() { Id = "today", MatchPredicate = _ => true }]
+        }, vm);
+        types.Items[0].SetSelectedSilently(true);
+        var shortcutActive = true;
+        using var helper = new SearchSidebarCountHelper([types, dates], () => shortcutActive);
+        var dispatcher = Dispatcher.CurrentDispatcher;
+
+        helper.Update([new AppSearchResult { Name = "shortcut.lnk" }], true);
+        DrainUntilCompleted(helper.PendingUpdate, dispatcher);
+        Assert.AreEqual(1, dates.Items[0].Count);
+
+        shortcutActive = false;
+        helper.Recalculate();
+        DrainUntilCompleted(helper.PendingUpdate, dispatcher);
+        Assert.AreEqual(0, dates.Items[0].Count);
+    }
+
     private static void DrainUntilCompleted(Task work, Dispatcher dispatcher)
     {
         var frame = new DispatcherFrame();

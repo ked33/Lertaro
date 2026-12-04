@@ -42,4 +42,8 @@ public interface IQueryTokenProvider : IPluginComponent
     string? GetHighlightText(string token) => null;
 }
 
-public sealed record SearchFilterShortcut(string Keyword, string Hotkey, string Token, string Rule);
+public sealed record SearchFilterShortcut(string Keyword, string Hotkey, string Token, string Rule)
+{
+    /// <summary>Optional sidebar row selected by this shortcut. Hidden rows still allow filtering.</summary>
+    public string? CategoryId { get; init; }
+}

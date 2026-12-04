@@ -66,6 +66,20 @@ public class QuickSearchViewModel : ViewModelBase, IDisposable
     public SearchFilterSession FilterSession { get; }
     public SearchExecutionViewModel Search { get; }
 
+    internal void ApplyFilterShortcut(SearchFilterShortcut? filter, bool refresh = true)
+    {
+        FilterSession.Set(filter, refresh: false);
+        Search.SynchronizeFilterShortcut(filter);
+        if (refresh && !Search.IsActionsMode) RefreshFilterSearch();
+    }
+
+    internal void ToggleFilterShortcut(SearchFilterShortcut filter)
+    {
+        var selected = string.Equals(FilterSession.Active?.Token, filter.Token, StringComparison.OrdinalIgnoreCase)
+            || Search.ShowCategoryBar && filter.CategoryId != null && SelectedCategory.Id == filter.CategoryId;
+        ApplyFilterShortcut(selected ? null : filter);
+    }
+
     /// <summary>
     /// The filter tabs, in display order: 全部 first and the default. Owned by the search view model, which
     /// is where the query and the filter over it share one state.

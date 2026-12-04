@@ -59,13 +59,14 @@ internal sealed class CustomFilterCatalog
         var compiled = new Dictionary<string, Func<ISearchResult, bool>>(StringComparer.OrdinalIgnoreCase);
         var keywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        var rows = new List<SidebarFilterItem>();
+        var rows = new List<(SidebarFilterItem Row, long Order)>();
         var shortcuts = new List<SearchFilterShortcut>();
         var queryPredicates = new Dictionary<string, Func<ISearchResult, bool>>(StringComparer.OrdinalIgnoreCase);
         foreach (var filter in filters)
         {
             if (!filter.Enabled) continue;
             var keyword = filter.Keyword?.Trim() ?? string.Empty;
+            SearchFilterShortcut? shortcut = null;
             if (keyword.Length > 0 && keywords.Add(keyword))
             {
                 var queryRule = queryResolver.Expand(filter.Rule, out _);
@@ -73,7 +74,10 @@ internal sealed class CustomFilterCatalog
                 {
                     queryPredicates.Add(keyword, Compile(queryRule));
                     if (!string.IsNullOrWhiteSpace(filter.Hotkey))
-                        shortcuts.Add(new SearchFilterShortcut(keyword, filter.Hotkey, Prefix + keyword, queryRule));
+                    {
+                        shortcut = new SearchFilterShortcut(keyword, filter.Hotkey, Prefix + keyword, queryRule);
+                        shortcuts.Add(shortcut);
+                    }
                 }
             }
 
@@ -81,8 +85,9 @@ internal sealed class CustomFilterCatalog
             var rule = rowResolver.Expand(filter.Rule, out _);
             if (rule.Length == 0) continue;
             var id = RowId(keyword, filter.DisplayName, rule);
+            if (shortcut != null) shortcuts[^1] = shortcut with { CategoryId = id };
             if (!ids.Add(id)) continue;
-            rows.Add(new SidebarFilterItem
+            rows.Add((new SidebarFilterItem
             {
                 Id = id,
                 DisplayName = filter.DisplayName,
@@ -90,9 +95,10 @@ internal sealed class CustomFilterCatalog
                 FileTypeRule = rule,
                 IconData = string.IsNullOrWhiteSpace(filter.Icon) ? null : filter.Icon.Trim(),
                 MatchPredicate = Compile(rule)
-            });
+            }, filter.ShowAsRowOrder));
         }
-        Rows = rows;
+        // Missing metadata belongs to legacy rows: retain their original order ahead of new activations.
+        Rows = rows.OrderBy(item => Math.Max(0, item.Order)).Select(item => item.Row).ToList();
         Shortcuts = shortcuts;
         QueryPredicates = queryPredicates;
 

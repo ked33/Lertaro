@@ -85,4 +85,116 @@ public sealed class SearchViewModelTests
         Assert.IsEmpty(vm.FilteredResults);
         Assert.IsTrue(vm.ShowWelcomeHint);
     }
+
+    [TestMethod]
+    public void FilterShortcut_SelectsItsTypeRowAndSecondPressClearsOnlyTheTypeGroup()
+    {
+        using var vm = new SearchViewModel();
+        vm.DynamicSidebarGroups.Clear();
+        var types = AddGroup(vm, "Type", "folder", "links");
+        var dates = AddGroup(vm, "Date", "today");
+        types.Items[0].SetSelectedSilently(true);
+        dates.Items[0].SetSelectedSilently(true);
+        var shortcut = new SearchFilterShortcut("lnk", "Alt+D1", "@lnk", "*.lnk") { CategoryId = "links" };
+
+        vm.ApplyFilterShortcut(shortcut, refresh: false);
+
+        Assert.AreSame(shortcut, vm.FilterSession.Active);
+        Assert.AreEqual("links", Assert.ContainsSingle(types.Items.Where(item => item.IsSelected)).Id);
+        Assert.IsTrue(dates.Items[0].IsSelected);
+
+        vm.ToggleFilterShortcut(shortcut);
+
+        Assert.IsFalse(vm.FilterSession.IsActive);
+        Assert.IsFalse(types.HasSelection);
+        Assert.IsTrue(dates.Items[0].IsSelected);
+        Assert.IsTrue(vm.ShowWelcomeHint);
+    }
+
+    [TestMethod]
+    public void FilterShortcut_ClearsAMouseSelectedMatchingRowWithoutStartingAnotherFilter()
+    {
+        using var vm = new SearchViewModel();
+        vm.DynamicSidebarGroups.Clear();
+        var types = AddGroup(vm, "Type", "links");
+        types.Items[0].IsSelected = true;
+
+        vm.ToggleFilterShortcut(new("lnk", "Alt+D1", "@lnk", "*.lnk") { CategoryId = "links" });
+
+        Assert.IsFalse(types.HasSelection);
+        Assert.IsFalse(vm.FilterSession.IsActive);
+    }
+
+    [TestMethod]
+    public void FilterShortcut_HiddenRowStillFiltersAndClearsAnUnrelatedTypeSelection()
+    {
+        using var vm = new SearchViewModel();
+        vm.DynamicSidebarGroups.Clear();
+        var types = AddGroup(vm, "Type", "folder");
+        types.Items[0].SetSelectedSilently(true);
+        var shortcut = new SearchFilterShortcut("lnk", "Alt+D1", "@lnk", "*.lnk") { CategoryId = "hidden-links" };
+
+        vm.ApplyFilterShortcut(shortcut, refresh: false);
+
+        Assert.AreSame(shortcut, vm.FilterSession.Active);
+        Assert.IsFalse(types.HasSelection);
+        vm.ToggleFilterShortcut(shortcut);
+        Assert.IsFalse(vm.FilterSession.IsActive);
+        Assert.IsFalse(types.HasSelection);
+    }
+
+    [TestMethod]
+    public void ManualTypeChangeClearsTheShortcutButOtherGroupsDoNot()
+    {
+        using var vm = new SearchViewModel();
+        vm.DynamicSidebarGroups.Clear();
+        var types = AddGroup(vm, "Type", "links", "folder");
+        var dates = AddGroup(vm, "Date", "today");
+        var shortcut = new SearchFilterShortcut("lnk", "Alt+D1", "@lnk", "*.lnk") { CategoryId = "links" };
+        vm.ApplyFilterShortcut(shortcut, refresh: false);
+
+        dates.Items[0].IsSelected = true;
+        Assert.AreSame(shortcut, vm.FilterSession.Active);
+        types.Items[1].IsSelected = true;
+        Assert.IsFalse(vm.FilterSession.IsActive);
+        Assert.IsTrue(types.Items[1].IsSelected);
+        Assert.IsTrue(dates.Items[0].IsSelected);
+
+        vm.ApplyFilterShortcut(shortcut, refresh: false);
+        types.ClearCommand.Execute(null);
+        Assert.IsFalse(vm.FilterSession.IsActive);
+        Assert.IsFalse(types.HasSelection);
+        Assert.IsTrue(dates.Items[0].IsSelected);
+    }
+
+    [TestMethod]
+    public async Task ShortcutHighlight_DoesNotApplyASecondTypePredicate()
+    {
+        using var vm = new SearchViewModel();
+        vm.DynamicSidebarGroups.Clear();
+        var types = new DynamicSidebarGroupViewModel(new()
+        {
+            Id = "Type", Items = [new() { Id = "links", MatchPredicate = _ => false }]
+        }, vm);
+        vm.DynamicSidebarGroups.Add(types);
+        vm.ApplyFilterShortcut(new("lnk", "Alt+D1", "@lnk", "*.lnk") { CategoryId = "links" }, refresh: false);
+        var accepted = new AppSearchResult { Name = "shortcut.lnk", FullPath = @"Z:\shortcut.lnk" };
+
+        vm.HandOffQuickSearchResults([accepted]);
+        await vm.PendingFilter;
+
+        Assert.IsTrue(types.HasSelection);
+        Assert.AreSame(accepted, Assert.ContainsSingle(vm.FilteredResults));
+    }
+
+    private static DynamicSidebarGroupViewModel AddGroup(SearchViewModel vm, string id, params string[] items)
+    {
+        var group = new DynamicSidebarGroupViewModel(new()
+        {
+            Id = id, AllowMultiSelect = true,
+            Items = items.Select(item => new SidebarFilterItem { Id = item, MatchPredicate = _ => true }).ToList()
+        }, vm);
+        vm.DynamicSidebarGroups.Add(group);
+        return group;
+    }
 }

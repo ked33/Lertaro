@@ -35,6 +35,7 @@ public sealed class CustomFilterCatalogTests
         Assert.AreSame(first, CustomFilterCatalog.Get());
         Assert.AreEqual(readsAfterFirst, reads);
         Assert.AreSame(first.Rows.Single().MatchPredicate, first.QueryPredicates["lnk"]);
+        Assert.AreEqual(first.Rows.Single().Id, first.Shortcuts.Single().CategoryId);
         PluginSettingsService.NotifySettingChanged(CustomFilterQueryTokenProvider.PluginId, "UnrelatedSetting");
         Assert.AreSame(first, CustomFilterCatalog.Get());
 
@@ -68,6 +69,7 @@ public sealed class CustomFilterCatalogTests
 
         Assert.AreNotSame(first, changed);
         Assert.AreEqual("!lnk", changed.Shortcuts.Single().Token);
+        Assert.IsNull(changed.Shortcuts.Single().CategoryId, "A shortcut need not have a visible row.");
         TranslationService.NotifyCultureChanged("zh-CN");
         var translated = CustomFilterCatalog.Get();
         Assert.AreNotSame(changed, translated);
@@ -105,5 +107,26 @@ public sealed class CustomFilterCatalogTests
         Assert.IsEmpty(empty.QueryPredicates);
         PluginSettingsService.GetSettingFunc = (_, _, fallback) => fallback;
         Assert.IsTrue(CustomFilterCatalog.Get().QueryPredicates.ContainsKey("doc"));
+    }
+
+    [TestMethod]
+    public void Get_RowsFollowActivationOrderWhileKeywordsKeepConfigurationOrder()
+    {
+        var filters = new List<CustomFilterItem>
+        {
+            new() { Keyword = "last", Rule = "*.lnk", ShowAsRow = true, ShowAsRowOrder = 50 },
+            new() { Keyword = "legacy", Rule = "*.txt", ShowAsRow = true },
+            new() { Keyword = "first", Rule = "*.png", ShowAsRow = true, ShowAsRowOrder = 3 },
+            new() { Keyword = "hidden", Rule = "*.pdf", ShowAsRow = false, ShowAsRowOrder = 1 }
+        };
+        PluginSettingsService.GetSettingFunc = (_, key, fallback) => key == CustomFilterQueryTokenProvider.SettingKey ? filters : fallback;
+        var initial = CustomFilterCatalog.Get();
+        CollectionAssert.AreEqual(new[] { "legacy", "first", "last" }, initial.Rows.Select(row => row.DisplayName).ToArray());
+        var ids = initial.Rows.ToDictionary(row => row.DisplayName, row => row.Id);
+        filters.Reverse();
+        PluginSettingsService.NotifySettingChanged(CustomFilterQueryTokenProvider.PluginId, CustomFilterQueryTokenProvider.SettingKey);
+        var reordered = CustomFilterCatalog.Get();
+        CollectionAssert.AreEqual(new[] { "legacy", "first", "last" }, reordered.Rows.Select(row => row.DisplayName).ToArray());
+        foreach (var row in reordered.Rows) Assert.AreEqual(ids[row.DisplayName], row.Id);
     }
 }

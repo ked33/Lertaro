@@ -13,7 +13,7 @@ public sealed class SearchFilterSession : ViewModelBase
     public string Keyword => Active?.Keyword ?? string.Empty;
     public bool IsActive => Active != null;
     public string Hint => Active == null ? string.Empty : string.Format(
-        Lertaro.PluginSdk.Services.TranslationService.Get("CoreExtensions_FilterShortcut_Hint"),
+        PluginSdk.Services.TranslationService.Get("CoreExtensions_FilterShortcut_Hint"),
         Active.Keyword, Active.Rule, HotkeyStringFormat.ToDisplayText(Active.Hotkey));
     public ICommand ClearCommand { get; }
 
@@ -39,10 +39,22 @@ public sealed class SearchFilterSession : ViewModelBase
 
     internal bool TryToggle(Key key, ModifierKeys modifiers, bool repeat, IEnumerable<SearchFilterShortcut> shortcuts)
     {
-        var matches = shortcuts.Where(f => WpfUiHelper.MatchesHotkey(f.Hotkey, modifiers, key)).Take(2).ToList();
-        if (matches.Count != 1) return false;
-        if (!repeat) Set(string.Equals(Active?.Token, matches[0].Token, StringComparison.OrdinalIgnoreCase) ? null : matches[0]);
+        var match = FindShortcut(key, modifiers, shortcuts);
+        if (match == null) return false;
+        if (!repeat) Set(string.Equals(Active?.Token, match.Token, StringComparison.OrdinalIgnoreCase) ? null : match);
         return true;
+    }
+
+    internal static SearchFilterShortcut? FindShortcut(Key key, ModifierKeys modifiers, IEnumerable<SearchFilterShortcut> shortcuts)
+    {
+        SearchFilterShortcut? match = null;
+        foreach (var shortcut in shortcuts)
+        {
+            if (!WpfUiHelper.MatchesHotkey(shortcut.Hotkey, modifiers, key)) continue;
+            if (match != null) return null;
+            match = shortcut;
+        }
+        return match;
     }
 
     internal IReadOnlyList<string> WithTokens(IReadOnlyList<string> tokens) => Active == null
