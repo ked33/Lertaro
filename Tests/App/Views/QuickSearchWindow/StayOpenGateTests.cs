@@ -42,9 +42,12 @@ public sealed class StayOpenGateTests
     [TestMethod]
     public void BothLogoGridsDeclareTheMiddleClickHandler()
     {
-        var logos = LoadSearchBox().Descendants().Where(e => (string?)e.Attribute("MouseUp") == "Icon_MouseUp").ToList();
+        var markup = LoadSearchBox();
+        var logos = markup.Descendants().Where(e => (string?)e.Attribute("MouseUp") == "Icon_MouseUp").ToList();
+        var lastColumn = markup.Descendants().Single(e => e.Name.LocalName == "Grid.ColumnDefinitions").Elements().Count() - 1;
         Assert.HasCount(2, logos);
-        CollectionAssert.AreEquivalent(new[] { "0", "4" }, logos.Select(e => (string?)e.Attribute("Grid.Column")).ToArray());
+        CollectionAssert.AreEquivalent(new[] { "0", lastColumn.ToString(CultureInfo.InvariantCulture) },
+            logos.Select(e => (string?)e.Attribute("Grid.Column")).ToArray());
         Assert.IsTrue(logos.All(e => e.Name.LocalName == "Grid"));
     }
 
