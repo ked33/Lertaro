@@ -32,11 +32,12 @@ internal static class QuickNavigationHookHandlers
     {
         var generation = Interlocked.Increment(ref _triggerGeneration);
         var insideApp = InlineSearchWindowNativeMethods.IsPointInsideWindow(x, y);
+        var view = InlineSearchWindowNativeMethods.WindowFromPoint(new() { x = x, y = y });
         _ = dispatcher.BeginInvoke(() =>
         {
             if (QuickNavigationMenu.ConsumeMiddleClick(x, y, insideApp, foregroundAtPress)) return;
             if (generation == Volatile.Read(ref _triggerGeneration) && UserSettings.Load().Hotkeys.QuickNavTriggerOnMiddleClick)
-                QueueTrigger(dispatcher, x, y, MouseTriggerType.MiddleClick, generation, foregroundAtPress: foregroundAtPress);
+                QueueTrigger(dispatcher, x, y, MouseTriggerType.MiddleClick, generation, view, foregroundAtPress);
         });
     }
 
@@ -48,7 +49,7 @@ internal static class QuickNavigationHookHandlers
         {
             if (generation != Volatile.Read(ref _triggerGeneration)) return;
             var fromMiddleClick = triggerType == MouseTriggerType.MiddleClick;
-            var resolved = fromMiddleClick ? ResolveMiddleClickHost(before, x, y, foregroundAtPress, generation) : before;
+            var resolved = fromMiddleClick ? ResolveMiddleClickHost(before, x, y, view, foregroundAtPress, generation) : before;
             if (resolved is not { } host) return;
             var tracker = InlineSearchManager.Instance.ExplorerTracker;
             bool IsCurrent()
@@ -93,22 +94,26 @@ internal static class QuickNavigationHookHandlers
     }
 
     private static QuickNavMiddleClickActivation.Host? ResolveMiddleClickHost(QuickNavMiddleClickActivation.Host before,
-        int x, int y, IntPtr foregroundAtPress, int generation)
+        int x, int y, IntPtr view, IntPtr foregroundAtPress, int generation)
     {
         var under = InlineSearchWindowNativeMethods.WindowFromPoint(new InlineSearchWindowNativeMethods.POINT { x = x, y = y });
-        var root = under == IntPtr.Zero ? IntPtr.Zero : ExplorerNativeHooks.GetAncestor(under, ExplorerNativeHooks.GA_ROOTOWNER);
+        if (view == IntPtr.Zero || under != view) return null;
+        // Keep an owned dialog separate from its Explorer owner.
+        var root = under == IntPtr.Zero ? IntPtr.Zero : ExplorerNativeHooks.GetAncestor(under, 2 /* GA_ROOT */);
         if (root == IntPtr.Zero) root = under;
         var click = new QuickNavMiddleClickActivation.ClickTarget(
             root,
             AppNativeHelper.GetProcessNameOfWindow(root),
             AppNativeHelper.GetClassNameOfWindow(under));
-        // A middle press on an Explorer file does not necessarily activate Explorer. If Windows
-        // had no foreground at press time and still has none, activate that exact file-list host.
-        if (foregroundAtPress == IntPtr.Zero && QuickNavMiddleClickActivation.ShouldWait(click)
-            && AppNativeHelper.GetClassNameOfWindow(root) == "CabinetWClass"
-            && Core.Hook.InlineSearch.ExplorerBackgroundHitTest.IsFolderView(under)
-            && generation == Volatile.Read(ref _triggerGeneration) && ExplorerNativeHooks.GetForegroundWindow() == IntPtr.Zero)
-            ExplorerNativeHooks.SetForegroundWindow(root);
+        // The hook grants foreground permission for this gesture. Do not steal focus if another
+        // window became active while the click was queued; a zero foreground is a shell transition.
+        if (QuickNavMiddleClickActivation.ShouldWait(click)
+            && generation == Volatile.Read(ref _triggerGeneration)
+            && QuickNavMiddleClickActivation.ShouldActivate(click, AppNativeHelper.GetClassNameOfWindow(root),
+                Core.Hook.InlineSearch.ExplorerBackgroundHitTest.IsFolderView(under), foregroundAtPress,
+                ExplorerNativeHooks.GetForegroundWindow())
+            && !ExplorerNativeHooks.SetForegroundWindow(root))
+            Logger.Log("[QuickNavigation] The clicked Explorer window could not be activated.", LogLevel.Debug);
         return QuickNavMiddleClickActivation.Resolve(before, click, ReadHost, Thread.Sleep);
     }
 

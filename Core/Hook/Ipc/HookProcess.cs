@@ -458,6 +458,10 @@ public sealed class HookProcess : IDisposable
                 // WPF can dismiss the popup and hand foreground back before the App reads this click.
                 var foreground = KeyboardNativeMethods.GetForegroundWindow();
                 if (ShouldSuppressQuickNavTrigger()) return;
+                // The App resolves the clicked Explorer off this callback. Let it activate that host
+                // even when this gesture began over an inactive window, without synthesizing Alt.
+                if (_keyboardHook?._settings.Hotkeys.QuickNavTriggerOnMiddleClick == true && _appProcessId != 0)
+                    AllowSetForegroundWindow((int)_appProcessId);
                 Logger.Log($"[HookProcess] OnMouseMiddleClick at ({x}, {y}). ActiveHwnd={_explorerTracker?.ActiveHwnd}, IsExplorerOrDesktopActive={_explorerTracker?.IsExplorerOrDesktopActive}", LogLevel.Debug);
                 RequestMenuTriggerPathRead();
                 _ipcServer.SendMessage(new IpcMessage { Id = IpcMessageId.MouseMiddleClick, MouseX = x, MouseY = y, Hwnd = foreground });

@@ -1,9 +1,8 @@
 namespace Lertaro.App.Services.ShellMenu.QuickNav;
 
-// A middle click activates the window under the cursor, but ExplorerTracker only learns about that
-// on the later foreground event. Reading it at click time therefore still describes the previous
-// window (a console, say) and the gate refuses. The click itself is what brings Explorer forward, so
-// the gate just has to wait for that — off the hook callback, which must stay non-blocking.
+// Explorer does not always activate on a middle click. Activate only the clicked file-list host while
+// the original foreground is still current, then wait for the tracker to publish that host's folder.
+// Both activation and waiting stay off the hook callback, which must remain non-blocking.
 internal static class QuickNavMiddleClickActivation
 {
     // Long enough for the foreground event to be mirrored across the hook pipe. A same-folder switch
@@ -39,6 +38,11 @@ internal static class QuickNavMiddleClickActivation
     internal static bool IsFileListClass(string className) =>
         className.Equals("DirectUIHWND", StringComparison.OrdinalIgnoreCase)
         || className.Equals("SysListView32", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool ShouldActivate(ClickTarget click, string rootClass, bool isFolderView,
+        IntPtr foregroundAtPress, IntPtr foregroundNow) =>
+        ShouldWait(click) && rootClass.Equals("CabinetWClass", StringComparison.OrdinalIgnoreCase) && isFolderView
+        && foregroundNow != click.Root && (foregroundNow == foregroundAtPress || foregroundNow == IntPtr.Zero);
 
     // Null when the clicked Explorer never became the tracked window: the menu stays closed.
     internal static Host? Resolve(Host before, ClickTarget click, Func<Host> read, Action<int> wait, int waitMs = WaitMs, int pollMs = PollMs)

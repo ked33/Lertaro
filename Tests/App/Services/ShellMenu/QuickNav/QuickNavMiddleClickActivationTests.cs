@@ -2,10 +2,10 @@ using Lertaro.App.Services.ShellMenu.QuickNav;
 
 namespace Lertaro.App.Tests.Services.ShellMenu.QuickNav;
 
-// The click activates Explorer, but the tracker still names the previous window until that event
-// arrives. The wait is the whole fix, so these pin when it happens and when it gives up.
+// Middle-click may need to activate Explorer explicitly. Its tracker then publishes the foreground
+// window and folder separately, so opening the menu must also wait for the clicked host's context.
 [TestClass]
-public sealed class QuickNavigationMiddleClickActivationTests
+public sealed class QuickNavMiddleClickActivationTests
 {
     private static readonly IntPtr Explorer = new(0x11);
     private static readonly IntPtr Console = new(0x22);
@@ -62,6 +62,53 @@ public sealed class QuickNavigationMiddleClickActivationTests
             new(Console, "cmd", "ConsoleWindowClass")));
         Assert.IsFalse(QuickNavMiddleClickActivation.ShouldWait(
             new(Explorer, "explorer", "CabinetWClass")));
+    }
+
+    [TestMethod]
+    [DataRow("DirectUIHWND", 0x22, 0x22, true)]
+    [DataRow("SysListView32", 0x33, 0x33, true)]
+    [DataRow("DirectUIHWND", 0, 0, true)]
+    [DataRow("DirectUIHWND", 0x22, 0, true)]
+    [DataRow("DirectUIHWND", 0x22, 0x11, false)]
+    [DataRow("DirectUIHWND", 0x11, 0x11, false)]
+    [DataRow("DirectUIHWND", 0x22, 0x33, false)]
+    [DataRow("DirectUIHWND", 0, 0x33, false)]
+    public void ActivationUsesTheClickedExplorerWithoutTakingFocusBackFromANewerWindow(
+        string fileListClass, int foregroundAtPress, int foregroundNow, bool expected)
+    {
+        var actual = QuickNavMiddleClickActivation.ShouldActivate(
+            new(Explorer, "EXPLORER", fileListClass), "CabinetWClass", true,
+            new IntPtr(foregroundAtPress), new IntPtr(foregroundNow));
+
+        Assert.AreEqual(expected, actual);
+    }
+
+    [TestMethod]
+    [DataRow(0x11, "notepad", "DirectUIHWND", "CabinetWClass", true)]
+    [DataRow(0x11, "explorer", "SysTreeView32", "CabinetWClass", true)]
+    [DataRow(0x11, "explorer", "DirectUIHWND", "CabinetWClass", false)]
+    [DataRow(0x11, "explorer", "DirectUIHWND", "#32770", true)]
+    [DataRow(0x11, "explorer", "SysListView32", "WorkerW", true)]
+    [DataRow(0, "explorer", "DirectUIHWND", "CabinetWClass", true)]
+    public void ActivationRejectsOtherAppsNavigationPanesDialogsDesktopAndMissingWindows(
+        int root, string processName, string childClass, string rootClass, bool isFolderView) => Assert.IsFalse(QuickNavMiddleClickActivation.ShouldActivate(
+            new(new IntPtr(root), processName, childClass), rootClass, isFolderView, Console, Console));
+
+    [TestMethod]
+    public void ActivatingAnInactiveExplorerStillWaitsForItsFolderToBePublished()
+    {
+        var click = new QuickNavMiddleClickActivation.ClickTarget(Explorer, "explorer", "DirectUIHWND");
+        Assert.IsTrue(QuickNavMiddleClickActivation.ShouldActivate(click, "CabinetWClass", true, Console, Console));
+        var waited = 0;
+
+        var result = QuickNavMiddleClickActivation.Resolve(
+            Host(Console, @"C:\previous"), click,
+            () => Host(Explorer, waited == 0 ? @"C:\previous" : @"C:\clicked"),
+            ms => waited += ms);
+
+        Assert.AreEqual(QuickNavMiddleClickActivation.PollMs, waited);
+        Assert.AreEqual(Explorer, result?.Hwnd);
+        Assert.AreEqual(@"C:\clicked", result?.Path);
     }
 
     [TestMethod]
