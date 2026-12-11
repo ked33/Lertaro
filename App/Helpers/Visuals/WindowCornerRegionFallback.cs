@@ -115,7 +115,7 @@ internal static class WindowCornerRegionFallback
         }
 
         private void OnSizeChanged(object sender, SizeChangedEventArgs e) => QueueRegionUpdate();
-        private void OnDpiChanged(object? sender, DpiChangedEventArgs e) => QueueRegionUpdate();
+        private void OnDpiChanged(object? sender, System.Windows.DpiChangedEventArgs e) => QueueRegionUpdate();
 
         private void OnStateChanged(object? sender, EventArgs e)
         {
