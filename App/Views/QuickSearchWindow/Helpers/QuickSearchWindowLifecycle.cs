@@ -28,12 +28,6 @@ public class QuickSearchWindowLifecycle
     // backing the window.
     public void HandleSourceInitialized()
     {
-        // The window is the card itself, so its rounded corners are the window's real shape rather than a
-        // painting inside it -- the same call the notification windows make through WindowSurface. On
-        // Windows 10 the attribute does not exist, the call fails, and the corners stay square, which is
-        // this project's accepted fallback.
-        DwmWindowCorners.ApplyRound(_window);
-
         // Composed on the CPU. This window is created once at startup and only ever Hidden, never Closed, so
         // its DirectX composition surface stays alive for the whole process lifetime, which NVIDIA Advanced
         // Optimus treats as "GPU in use" and refuses to hot-switch around (GitHub #82). The other half is the

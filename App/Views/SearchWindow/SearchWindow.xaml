@@ -36,10 +36,9 @@
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>
     </Window.Resources>
-    <!-- The card IS the window: opaque, with its corners rounded by the window manager (see
-         SearchWindow.xaml.cs) and by this Border's own radius where that is unavailable (Windows 10).
-         The 8 DIP margin this used to carry was a transparent halo for a shadow the window could paint
-         while it was layered; an opaque window has no such pixels, so there is nothing left to reserve. -->
+    <!-- The card IS the window: opaque, with DWM corners where supported and a native region fallback
+         otherwise. The 8 DIP margin this used to carry was a transparent halo for a shadow the window
+         could paint while layered; an opaque window has no such pixels, so nothing is left to reserve. -->
     <Border x:Name="MainBorder" CornerRadius="{StaticResource CornerRadiusWindow}" Background="{DynamicResource ContentBg}"
             BorderBrush="{DynamicResource WindowBorderBrush}" BorderThickness="1">
         <!-- ClipToBounds ignores CornerRadius (a WPF limitation, not a bug here): helpers:RoundedClip

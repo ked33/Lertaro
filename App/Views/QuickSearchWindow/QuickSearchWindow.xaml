@@ -27,9 +27,9 @@
              Lertaro logo in the search box, so a press anywhere on the card - its edge and its empty
              results area included - must do nothing at all. See QuickSearchWindow.xaml.cs for the logo's
              own gate. -->
-        <!-- The card IS the window: an opaque surface, whose corners the window manager rounds
-             (QuickSearchWindow.xaml.cs parks it and applies that), so nothing here is painted for a
-             transparent margin's sake and every glyph in it can be antialiased sub-pixel. -->
+        <!-- The card IS the window: opaque, with corners shaped by DWM or the native region fallback
+             (QuickSearchWindow.xaml.cs), so nothing is painted for a transparent margin and every glyph
+             can be antialiased sub-pixel. -->
         <Border x:Name="CardBorder" Margin="24,40,24,24" CornerRadius="{StaticResource CornerRadiusWindow}" Background="{DynamicResource CardBackground}"
                 BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1">
 

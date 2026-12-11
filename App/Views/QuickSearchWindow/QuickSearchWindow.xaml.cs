@@ -85,6 +85,7 @@ public partial class QuickSearchWindow : Window, ISearchWindow, IHasVisibleConte
     private void ApplySurface()
     {
         CardBorder.Margin = new Thickness(0);
+        WindowCornerRegionFallback.Attach(this);
         // Parked off screen right away, because startup shows this window to create its handle and does not
         // hide it until Loaded -- and an opaque window WPF has not painted yet is a black rectangle. Every
         // later show places it first, so nothing has to undo this.

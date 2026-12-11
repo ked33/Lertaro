@@ -46,9 +46,8 @@ public partial class SearchWindow : Window, ISearchWindow, IHasVisibleContentIns
         // close it as usual.
         SystemMenuBlocker.Attach(this, blockClose: false);
         ThemedWindowIconHelper.Apply(this);
-        // The corners are the window's own shape now rather than a painting inside a transparent one.
-        // Windows 11 rounds the real window; older Windows keeps the painted radius above.
-        DwmWindowCorners.ApplyRound(this);
+        // Windows 11 uses DWM corners; unsupported systems get a native region while this window stays opaque.
+        WindowCornerRegionFallback.Attach(this);
 
         // XAML's Height/Width are just the design-time/factory-reset default -- the real size (user's
         // last resize, or the General settings page value) comes from UiMetrics, mirroring how
