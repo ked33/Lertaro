@@ -1,6 +1,6 @@
 namespace Lertaro.Core.SearchIndex;
 
-// Shared monotonic ranking kernel (V3). The quick/inline windows sort RankKey arrays via RankKeyComparer;
+// Shared ranking kernel (V3). The quick/inline windows sort RankKey arrays via RankKeyComparer;
 // the full window decorates SearchResult rows once via SearchResultRanking and sorts via
 // RankedSearchResultComparer. Both windows share the section, grade, band, tie-break and tail rules;
 // only the quick/inline window carries the configured result-type order:
@@ -65,7 +65,8 @@ public readonly record struct RankKey(
     bool IsFavorite = false,
     IndexRuleEffect Priority = IndexRuleEffect.Normal,
     HistoryTier Tier = HistoryTier.None,
-    bool TypeRankApplies = true)
+    bool TypeRankApplies = true,
+    bool FrequentName = false)
 {
     public RankTail Tail => new(IsDir, Name, NormalizedPath, Drive, EngineTie);
     // The configured result-type order is a late tie-break, not a group: section, grade, priority,
@@ -77,7 +78,7 @@ public readonly record struct RankKey(
 
 public static class RankPolicy
 {
-    /// <summary>Monotonic evidence-first ranking model version.</summary>
+    /// <summary>Ranking model version.</summary>
     public const int Version = 3;
 
     public const int HistoryFiveThresholdX100 = 500;
@@ -87,6 +88,15 @@ public static class RankPolicy
 
     public static bool IsPreferenceEligible(MatchEvidenceGrade grade) =>
         grade is MatchEvidenceGrade.ExactIdentity or MatchEvidenceGrade.DirectStrong;
+
+    // Keep the original grade for diagnostics and for ordering within each group.
+    internal static bool IsFrequentName(
+        RankSection section, HistoryTier tier, MatchEvidenceGrade grade, int matchTier, int shape) =>
+        section == RankSection.Boosted
+        && tier is HistoryTier.H3 or HistoryTier.H5
+        && matchTier == MatchRank.TierName
+        && (grade == MatchEvidenceGrade.ExactIdentity
+            || (grade == MatchEvidenceGrade.DirectStrong && shape == MatchRank.ShapeWholeWord));
 
     public static int PriorityOrder(IndexRuleEffect priority) => priority switch
     {
@@ -190,7 +200,8 @@ public static class RankPolicy
             s.IsFavorite,
             s.Priority,
             effectiveTier,
-            s.TypeRankApplies);
+            s.TypeRankApplies,
+            evidence.DirectText && IsFrequentName(section, effectiveTier, grade, s.Match.Tier, s.Match.Shape));
     }
 
     // Quick Search caps exact file/folder names at DirectStrong when another non-file type leads
@@ -339,7 +350,7 @@ public static class RankPolicy
     // pair where it is non-zero.
     //
     //   bits 45-44  section
-    //   bit  43     not alwaysTop        (Pinned)
+    //   bit  43     not alwaysTop (Pinned) or not frequent name (Boosted)
     //   bit  42     not favoritePin      (Pinned)
     //   bits 41-39  grade
     //   bit  38     not favorite         (Boosted/HistoryTail)
@@ -354,7 +365,8 @@ public static class RankPolicy
         bool isFavorite,
         IndexRuleEffect priority,
         HistoryTier tier,
-        ulong rankSortKey)
+        ulong rankSortKey,
+        bool frequentName = false)
     {
         var quality = rankSortKey == 0 ? uint.MaxValue : (uint)(rankSortKey >> 32);
         var key = (ulong)(byte)section << 44;
@@ -368,6 +380,8 @@ public static class RankPolicy
             case RankSection.Low:
                 break;
             default:
+                if (section == RankSection.Boosted && !frequentName)
+                    key |= 1UL << 43;
                 key |= (isFavorite ? 0UL : 1UL) << 38;
                 key |= (ulong)PriorityOrder(priority) << 36;
                 break;
@@ -439,6 +453,9 @@ public sealed class RankKeyComparer : IComparer<RankKey>
                 return c != 0 ? c : RankPolicy.CompareCommonTail(x.Tail, y.Tail);
 
             default:
+                c = y.FrequentName.CompareTo(x.FrequentName);
+                if (c != 0)
+                    return c;
                 c = x.Grade.CompareTo(y.Grade);
                 if (c != 0)
                     return c;

@@ -91,6 +91,48 @@ public sealed class RankPolicyTests
     }
 
     [TestMethod]
+    public void Compare_FrequentWholeWordBeatsExactNames_ButPrefixesAndSubstringsDoNot()
+    {
+        var query = FuzzyQuery.Parse("demo");
+        RankKey Key(string name, HistoryTier tier, bool isDir = false)
+        {
+            var match = query.RankWithEvidence(name, MatchEvidenceField.FileName, isDirectory: isDir);
+            return KeyOf(Signals(name: name, path: @"D:\work\" + name, match: match.Rank,
+                historyScoreX100: tier == HistoryTier.H5 ? 800 : tier == HistoryTier.H3 ? 300 : 0,
+                isDir: isDir, demoteDirectoryIdentity: false), tier, match.Evidence);
+        }
+
+        var exact = Key("demo.txt", HistoryTier.None);
+        var folder = Key("demo", HistoryTier.None, isDir: true);
+        var frequent = Key("project - demo", HistoryTier.H3, isDir: true);
+        var comparer = RankKeyComparer.Instance;
+
+        Assert.AreEqual(MatchEvidenceGrade.DirectStrong, frequent.Grade);
+        Assert.IsLessThan(0, comparer.Compare(frequent, exact));
+        Assert.IsLessThan(0, comparer.Compare(frequent, folder));
+        Assert.IsLessThan(0, comparer.Compare(Key("demo-project", HistoryTier.H5), frequent));
+        Assert.IsLessThan(0, comparer.Compare(Key("demo.txt", HistoryTier.H3), frequent));
+        Assert.IsLessThan(0, comparer.Compare(exact, Key("democracy", HistoryTier.H5)));
+        Assert.IsLessThan(0, comparer.Compare(exact, Key("mydemo", HistoryTier.H5)));
+        Assert.IsLessThan(0, comparer.Compare(exact, Key("project - demo", HistoryTier.None)));
+    }
+
+    [TestMethod]
+    public void BuildKey_FrequentNameRequiresDirectLiteralEvidenceAndAnAllocatedTier()
+    {
+        var signals = Signals(historyScoreX100: 800);
+        var direct = EvidenceOf(MatchEvidenceGrade.ExactIdentity);
+        var keyword = direct with { Field = MatchEvidenceField.Keyword, DirectText = false };
+
+        Assert.IsTrue(KeyOf(signals, HistoryTier.H5, direct).FrequentName);
+        Assert.IsFalse(KeyOf(signals, HistoryTier.None, direct).FrequentName);
+        Assert.IsFalse(KeyOf(signals, HistoryTier.H5, keyword).FrequentName);
+        Assert.IsFalse(KeyOf(signals with { Match = Strong(tier: MatchRank.TierInitials) }, HistoryTier.H5, direct).FrequentName);
+        Assert.IsFalse(KeyOf(signals with { IsHistoryOnly = true }, HistoryTier.H5, direct).FrequentName);
+        Assert.IsFalse(KeyOf(signals with { Priority = IndexRuleEffect.Low }, HistoryTier.H5, direct).FrequentName);
+    }
+
+    [TestMethod]
     public void Compare_V3FullLadder_RespectsSectionsAndMonotonicGrades()
     {
         var keys = new[]
@@ -345,7 +387,7 @@ public sealed class RankPolicyTests
             KeyOf(Signals(isFavorite: true, name: "f1", path: @"D:\f\f1")),
             KeyOf(Signals(isFavorite: true, strong: false, name: "f2", path: @"D:\f\f2")),
             KeyOf(Signals(IndexRuleEffect.High, historyScoreX100: 600, name: "h1", path: @"D:\h\h1"), HistoryTier.H5),
-            KeyOf(Signals(historyScoreX100: 590, name: "h2", path: @"D:\h\h2"), HistoryTier.H5),
+            KeyOf(Signals(historyScoreX100: 590, name: "h2", path: @"D:\h\h2"), HistoryTier.H5, EvidenceOf(MatchEvidenceGrade.DirectStrong)),
             KeyOf(Signals(historyScoreX100: 510, name: "h3", path: @"D:\h\h3"), HistoryTier.H5),
             KeyOf(Signals(IndexRuleEffect.Low, historyScoreX100: 420, name: "h4", path: @"D:\h\h4"), HistoryTier.H3),
             KeyOf(Signals(historyScoreX100: 300, name: "h5", path: @"D:\h\h5"), HistoryTier.H3),

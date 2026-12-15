@@ -16,7 +16,7 @@ namespace Lertaro.Core.SearchIndex;
 ///
 /// Bit layout of <see cref="SearchResult.RankScore"/>:
 ///   holds <see cref="RankPolicy.DiagnosticScore"/> plus packed V3 sub-keys in low bits for zero-allocation
-///   comparison (AlwaysTop, FavoritePin, IsFavorite, PriorityOrder) inside <see cref="RankedSearchResultComparer"/>.
+///   comparison (AlwaysTop, FavoritePin, IsFavorite, PriorityOrder, FrequentName) inside <see cref="RankedSearchResultComparer"/>.
 /// </remarks>
 public static class SearchResultRanking
 {
@@ -24,6 +24,7 @@ public static class SearchResultRanking
     internal const int FlagFavoritePin = 1 << 17;
     internal const int FlagFavorite = 1 << 18;
     internal const int PriorityShift = 19;
+    internal const int FlagFrequentName = 1 << 21;
     internal const int DiagnosticScoreMask = 0xFFFF;
 
     public static void Decorate(SearchResult result, RankContext? context)
@@ -39,7 +40,10 @@ public static class SearchResultRanking
             ? known
             : 0;
 
-        var grade = ResolveFullWindowGrade(result, context?.Query);
+        var high = (uint)(result.RankSortKey >> 32);
+        var shape = (int)((high >> 21) & 0x7);
+        var matchTier = (int)(high & 0xF);
+        var grade = ResolveFullWindowGrade(result, context?.Query, shape, matchTier);
         if (result.IsDir && grade == MatchEvidenceGrade.ExactIdentity)
             grade = MatchEvidenceGrade.DirectStrong;
         var isStrong = RankPolicy.IsPreferenceEligible(grade);
@@ -54,6 +58,9 @@ public static class SearchResultRanking
         var explicitAlwaysTop = verdict.AlwaysTop && verdict.Effect == IndexRuleEffect.High;
         var favoritePin = !explicitAlwaysTop && isFavorite && isStrong;
         var section = RankPolicy.Section(verdict.Effect, explicitAlwaysTop, favoritePin, isHistoryOnly: false, grade);
+        // Path searches pack a different weight in the name-quality bits.
+        var frequentName = context?.IsNameQuery == true
+            && RankPolicy.IsFrequentName(section, tier, grade, matchTier, shape);
         var diagScore = RankPolicy.DiagnosticScore(section, explicitAlwaysTop, favoritePin, grade, verdict.Effect, tier);
 
         result.HistoryScoreX100 = scoreX100;
@@ -66,12 +73,13 @@ public static class SearchResultRanking
             | (explicitAlwaysTop ? FlagAlwaysTop : 0)
             | (favoritePin ? FlagFavoritePin : 0)
             | (isFavorite ? FlagFavorite : 0)
+            | (frequentName ? FlagFrequentName : 0)
             | ((RankPolicy.PriorityOrder(verdict.Effect) & 3) << PriorityShift);
 
         // Precomputed for RankedSearchResultComparer's fast path; see RankPolicy.OrderKey for the layout.
         result.HistoryTie = RankPolicy.HistoryTie(isHistoryOnly: false, tier, scoreX100, grade);
         result.RankOrderKey = RankPolicy.OrderKey(
-            section, explicitAlwaysTop, favoritePin, grade, isFavorite, verdict.Effect, tier, result.RankSortKey);
+            section, explicitAlwaysTop, favoritePin, grade, isFavorite, verdict.Effect, tier, result.RankSortKey, frequentName);
     }
 
     internal static int DiagnosticScoreOf(SearchResult result) =>
@@ -87,13 +95,11 @@ public static class SearchResultRanking
                 : MatchEvidenceGrade.DirectApproximate;
     }
 
-    private static MatchEvidenceGrade ResolveFullWindowGrade(SearchResult result, string? query)
+    private static MatchEvidenceGrade ResolveFullWindowGrade(SearchResult result, string? query, int shape, int tier)
     {
         if (result.RankSortKey == 0)
             return MatchEvidenceGrade.DirectApproximate;
 
-        var high = (uint)(result.RankSortKey >> 32);
-        var shape = (int)((high >> 21) & 0x7);
         if (shape == MatchRank.ShapeNoName)
             return MatchEvidenceGrade.SecondaryField;
 
@@ -103,10 +109,10 @@ public static class SearchResultRanking
 
         if (!string.IsNullOrWhiteSpace(query))
         {
+            var high = (uint)(result.RankSortKey >> 32);
             var notLeft = (int)((high >> 20) & 0x1);
             var start = (int)((high >> 13) & 0x7F);
             var coverageInv = (int)((high >> 4) & 0x1FF);
-            var tier = (int)(high & 0xF);
             var approxRank = new MatchRank(tier, start, 1d - coverageInv / 511d, notLeft == 0 ? 1d : 0.5d, shape);
             // The variant stays Original: the packed key says how well the name matched, never whether a
             // joined reading walk or one term per syllable run produced it, and claiming the joined witness

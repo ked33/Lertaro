@@ -1,3 +1,4 @@
+using Lertaro.Core.SearchIndex.Query;
 using PriorityVerdict = Lertaro.Core.ExclusionRuleSet.PriorityVerdict;
 
 namespace Lertaro.Core.SearchIndex;
@@ -25,6 +26,7 @@ public sealed class RankContext
         HistoryFiveMax = Math.Max(0, historyFiveMax);
         HistoryThreeMax = Math.Max(0, historyThreeMax);
         Query = query;
+        IsNameQuery = !string.IsNullOrWhiteSpace(query) && !SearchQueryParser.Parse(query).IsPathMode;
         DemoteDirectoryIdentity = demoteDirectoryIdentity;
         DemotedFilesTypeRank = demotedFilesTypeRank;
     }
@@ -37,6 +39,7 @@ public sealed class RankContext
 
     /// <summary>Clean query string used by full-window decoration to detect ExactIdentity stem matches.</summary>
     public string? Query { get; }
+    internal bool IsNameQuery { get; }
 
     /// <summary>
     /// Whether an exact-named directory is capped at DirectStrong. True (today's behaviour) unless the

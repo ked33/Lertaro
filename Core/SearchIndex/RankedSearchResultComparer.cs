@@ -91,6 +91,10 @@ public sealed class RankedSearchResultComparer : IComparer<SearchResult>
                 break;
 
             default:
+                var frequentX = (x.RankScore & SearchResultRanking.FlagFrequentName) != 0;
+                var frequentY = (y.RankScore & SearchResultRanking.FlagFrequentName) != 0;
+                if (frequentX != frequentY)
+                    return frequentX ? -1 : 1;
                 c = gradeX.CompareTo(gradeY);
                 if (c != 0)
                     return c;

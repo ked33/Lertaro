@@ -66,6 +66,33 @@ public sealed class SearchResultRankingTests
     }
 
     [TestMethod]
+    public void Decorate_FrequentWholeWordFolderPrecedesExactFileInBothComparisons()
+    {
+        var query = FuzzyQuery.Parse("demo");
+        var folder = Result(@"D:\work\project - demo", PackRank(query.Rank("project - demo")), isDir: true);
+        var exact = Result(@"D:\work\demo.txt", PackRank(query.Rank("demo.txt")));
+        var context = Context(scoreX100: 500, scorePath: folder.Path, query: "demo");
+
+        SearchResultRanking.Decorate(folder, context);
+        SearchResultRanking.Decorate(exact, context);
+
+        Assert.AreEqual(MatchEvidenceGrade.DirectStrong, SearchResultRanking.GradeOf(folder));
+        Assert.AreEqual(MatchEvidenceGrade.ExactIdentity, SearchResultRanking.GradeOf(exact));
+        Assert.IsLessThan(exact.RankOrderKey, folder.RankOrderKey);
+        Assert.IsLessThan(0, RankedSearchResultComparer.Instance.CompareSlow(folder, exact));
+        Assert.IsLessThan(0, RankedSearchResultComparer.Instance.Compare(folder, exact));
+    }
+
+    [TestMethod]
+    public void Decorate_PathSearchDoesNotInterpretWeightAsFrequentWholeWord()
+    {
+        var row = Result(@"D:\work\demo.txt", StrongKey());
+        SearchResultRanking.Decorate(row, Context(scoreX100: 800, scorePath: row.Path, query: @"D:\work\demo"));
+
+        Assert.AreEqual(0, row.RankScore & SearchResultRanking.FlagFrequentName);
+    }
+
+    [TestMethod]
     public void Decorate_ExactDirectory_IsDirectStrongNotExactIdentity()
     {
         var folder = Result(@"F:\Documents\PowerShell", StrongKey(), isDir: true);
@@ -149,6 +176,7 @@ public sealed class SearchResultRankingTests
             (@"D:\Pinned\e-d-i-t-o-r.txt", new MatchRank(MatchRank.TierName, 0, 0.55d, 0.5d, MatchRank.ShapeScattered), IndexRuleEffect.High, true, false, 0),
             (@"D:\Fav\my-editor.txt", new MatchRank(MatchRank.TierName, 3, 0.46d, 1d, MatchRank.ShapeWordStart), IndexRuleEffect.Normal, false, true, 0),
             (@"D:\Normal\editor.txt", new MatchRank(MatchRank.TierName, 0, 0.6d, 1d, MatchRank.ShapeWordStart), IndexRuleEffect.Normal, false, false, 0),
+            (@"D:\Normal\old-editor.txt", new MatchRank(MatchRank.TierName, 4, 0.43d, 1d, MatchRank.ShapeWholeWord), IndexRuleEffect.Normal, false, false, 300),
             (@"D:\High\pro-editor.txt", new MatchRank(MatchRank.TierName, 4, 0.43d, 1d, MatchRank.ShapeWordStart), IndexRuleEffect.High, false, false, 600),
             (@"D:\Normal\team-editor.txt", new MatchRank(MatchRank.TierName, 5, 0.4d, 1d, MatchRank.ShapeWordStart), IndexRuleEffect.Normal, false, false, 350),
             (@"D:\High\e-d-i-t-o-r.txt", new MatchRank(MatchRank.TierName, 0, 0.55d, 0.5d, MatchRank.ShapeScattered), IndexRuleEffect.High, false, false, 700),
