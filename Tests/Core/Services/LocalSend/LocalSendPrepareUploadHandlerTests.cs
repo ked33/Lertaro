@@ -86,8 +86,7 @@ public sealed class LocalSendPrepareUploadHandlerTests
 
         await HandleAsync(server, stream, TextRequestBody).WaitAsync(TimeSpan.FromSeconds(2));
 
-        Assert.Contains("HTTP/1.1 403 Forbidden", stream.GetWrittenText());
-        Assert.DoesNotContain("204", stream.GetWrittenText());
+        Assert.AreEqual("HTTP/1.1 403 Forbidden", ReadStatusLine(stream.GetWrittenText()));
         Assert.IsFalse(server.HasActiveSessions);
     }
 
@@ -109,9 +108,10 @@ public sealed class LocalSendPrepareUploadHandlerTests
         request.Respond(true);
         await handling.WaitAsync(TimeSpan.FromSeconds(2));
 
-        Assert.Contains("HTTP/1.1 200 OK", stream.GetWrittenText());
-        Assert.DoesNotContain("204", stream.GetWrittenText());
+        Assert.AreEqual("HTTP/1.1 200 OK", ReadStatusLine(stream.GetWrittenText()));
     }
+
+    private static string ReadStatusLine(string response) => response.Split("\r\n", 2, StringSplitOptions.None)[0];
 
     private sealed class PendingDisconnectStream : Stream
     {
