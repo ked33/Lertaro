@@ -137,23 +137,32 @@ internal static class HistorySearchCandidateMapper
                 continue;
             result.IsLearnedAliasRecall = true;
 
-            // The row is marked history-only: the keyword matched, not the displayed name, so the
-            // quality ladder must not treat its perfect keyword rank as a name hit. Its open count feeds the
-            // decayed-score budget instead of a separate priority signal.
+            var nameMatch = fuzzy.RankWithEvidence(
+                result.Name,
+                result.IsApplication ? MatchEvidenceField.DisplayTitle : MatchEvidenceField.FileName,
+                isDirectory: result.IsDir);
+            var hasDirectNameMatch = nameMatch.Rank.IsMatch;
+            var evidence = hasDirectNameMatch
+                ? nameMatch.Evidence
+                : matched.Evidence with
+                {
+                    Mode = MatchEvidenceMode.LearnedAlias,
+                    QueryVariant = MatchQueryVariant.HistoryExact,
+                };
+
+            // A learned association can also match the displayed name. Keep its execution flag, while
+            // allowing the name evidence to enter the same ranking ladder as indexed matches. The rank
+            // policy decides whether that direct match is strong enough for frequent-name precedence.
             candidates.Add(new SearchResultMapper.RankedCandidate(
                 result,
                 IsFavorite: false,
                 HistoryCount: entry.Count,
                 TypeRank: typeRank,
-                Match: matched.Rank,
+                Match: hasDirectNameMatch ? nameMatch.Rank : matched.Rank,
                 NormalizedPath: normalizedPath,
-                IsHistoryOnly: true,
+                IsHistoryOnly: !hasDirectNameMatch,
                 Source: RankingCandidateSource.History,
-                Evidence: matched.Evidence with
-                {
-                    Mode = MatchEvidenceMode.LearnedAlias,
-                    QueryVariant = MatchQueryVariant.HistoryExact,
-                }));
+                Evidence: evidence));
         }
 
         return candidates;

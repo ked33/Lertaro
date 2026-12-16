@@ -12,26 +12,77 @@ public sealed class HistorySearchCandidateMapperTests
     [TestMethod]
     public void Collect_QueryMatchesRecordedKeyword_AddsExistingPathAsHistoryOnly()
     {
-        var entries = new[] { Entry("bcomp", @"C:\Apps\BCompare.exe", HistoryEntryKind.File) };
+        var entries = new[] { Entry("bcomp", @"C:\Apps\WinMerge.exe", HistoryEntryKind.File) };
 
         var results = HistorySearchCandidateMapper.Collect(FuzzyQuery.Parse("bcomp"), null, entries, _ => true, _ => false);
 
         Assert.HasCount(1, results);
-        Assert.AreEqual(@"C:\Apps\BCompare.exe", results[0].Result.FullPath);
+        Assert.AreEqual(@"C:\Apps\WinMerge.exe", results[0].Result.FullPath);
         Assert.IsTrue(results[0].IsHistoryOnly);
         Assert.IsFalse(results[0].IsFavorite);
         Assert.AreEqual(1, results[0].HistoryCount);
     }
 
     [TestMethod]
+    public void Collect_FrequentLiteralDirectoryNameOutranksExactFileName()
+    {
+        const string queryText = "codex";
+        const string folderPath = @"C:\Test\.codex";
+        var query = FuzzyQuery.Parse(queryText);
+        var history = HistorySearchCandidateMapper.Collect(
+            query,
+            null,
+            new[] { Entry(queryText, folderPath, HistoryEntryKind.Folder, count: 5) },
+            _ => false,
+            _ => true,
+            typeRank: 0);
+        var fileName = "codex.txt";
+        var fileMatch = query.RankWithEvidence(fileName, MatchEvidenceField.FileName);
+        var exactFile = new SearchResultMapper.RankedCandidate(
+            new AppSearchResult { Name = fileName, FullPath = @"C:\Test\codex.txt" },
+            IsFavorite: false,
+            HistoryCount: 0,
+            TypeRank: 0,
+            Match: fileMatch.Rank,
+            NormalizedPath: @"C:\Test\codex.txt",
+            Evidence: fileMatch.Evidence);
+
+        Assert.HasCount(1, history);
+        Assert.IsFalse(history[0].IsHistoryOnly);
+        Assert.IsTrue(history[0].Result.IsLearnedAliasRecall);
+        Assert.AreEqual(MatchEvidenceField.FileName, history[0].Evidence.Field);
+        Assert.AreEqual(MatchRank.ShapeWholeWord, history[0].Match.Shape);
+
+        var ordered = RankedCandidateOrdering.Order([exactFile, history[0]]);
+
+        Assert.AreEqual(folderPath, ordered[0].Result.FullPath);
+        Assert.IsTrue(ordered[0].Result.IsFrequent);
+        Assert.AreEqual(@"C:\Test\codex.txt", ordered[1].Result.FullPath);
+    }
+
+    [TestMethod]
+    public void Collect_NameWithoutDirectQueryMatchRemainsHistoryOnly()
+    {
+        var entries = new[] { Entry("codex", @"C:\Apps\WinMerge.exe", HistoryEntryKind.File) };
+
+        var results = HistorySearchCandidateMapper.Collect(
+            FuzzyQuery.Parse("codex"), null, entries, _ => true, _ => false);
+
+        Assert.HasCount(1, results);
+        Assert.IsTrue(results[0].IsHistoryOnly);
+        Assert.AreEqual(MatchEvidenceGrade.LearnedAlias, results[0].Evidence.Grade);
+    }
+
+    [TestMethod]
     public void Collect_SpacedAndJoinedPinyinAreOneCanonicalQuery()
     {
-        var entries = new[] { Entry("sousuojieguo", @"C:\Docs\搜索结果.txt", HistoryEntryKind.File) };
+        var entries = new[] { Entry("sousuojieguo", @"C:\Docs\manual.txt", HistoryEntryKind.File) };
 
         var results = HistorySearchCandidateMapper.Collect(
             FuzzyQuery.Parse("sousuo jieguo"), null, entries, _ => true, _ => false);
 
         Assert.HasCount(1, results);
+        Assert.IsTrue(results[0].IsHistoryOnly);
         Assert.AreEqual(MatchEvidenceGrade.LearnedAlias, results[0].Evidence.Grade);
     }
 
