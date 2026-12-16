@@ -117,20 +117,21 @@ public sealed class HistorySearchCandidateMapperTests
             results.Select(result => result.Result.FullPath).ToList());
     }
 
-    // Picking a lower result for a query makes it the top one next time, even over one opened more often.
+    // For learned-only rows, a more recent association wins over one with more prior opens.
     [TestMethod]
     public void Collect_MostRecentPickBeatsMoreFrequentOlderOne()
     {
         var entries = new[]
         {
-            Entry("atlas", @"C:\Games\Atlas", HistoryEntryKind.Folder, count: 5, time: 100),
-            Entry("atlas", @"D:\Projects\code-atlas", HistoryEntryKind.Folder, count: 1, time: 200)
+            Entry("atlas", @"C:\Games\Racer", HistoryEntryKind.Folder, count: 5, time: 100),
+            Entry("atlas", @"D:\Projects\Compiler", HistoryEntryKind.Folder, count: 1, time: 200)
         };
 
         var results = HistorySearchCandidateMapper.Collect(FuzzyQuery.Parse("atlas"), null, entries, _ => false, _ => true);
 
+        Assert.IsTrue(results.All(result => result.IsHistoryOnly));
         CollectionAssert.AreEqual(
-            new[] { @"D:\Projects\code-atlas", @"C:\Games\Atlas" },
+            new[] { @"D:\Projects\Compiler", @"C:\Games\Racer" },
             results.Select(result => result.Result.FullPath).ToList());
     }
 

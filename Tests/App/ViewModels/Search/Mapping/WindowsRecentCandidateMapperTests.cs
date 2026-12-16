@@ -112,7 +112,7 @@ public sealed class WindowsRecentCandidateMapperTests
     }
 
     [TestMethod]
-    public void RankAndDedupe_HistoryRowWithHundredOpens_StaysBehindTheDirectNameRow()
+    public void RankAndDedupe_FrequentHistoryRowWithDirectWholeWordName_UsesFrequentPrecedence()
     {
         var history = HistorySearchCandidateMapper.Collect(
             FuzzyQuery.Parse("atlas"), null,
@@ -125,11 +125,10 @@ public sealed class WindowsRecentCandidateMapperTests
 
         var ranked = SearchResultMapper.RankAndDedupe([ordinary, .. history]);
 
-        // A hundred opens decay to well over the 5.0 threshold, so the row reaches H5 -- but its own name
-        // never matched, which puts it in the learned tail. Under V3 no amount of opening crosses the
-        // direct name row's section; that 34-beats-18 crossing was the exchange rate this replaces.
+        // The association recalls the row, and its displayed name also directly matches "atlas" as a
+        // whole word. With H5 frequency it uses the direct-name section and frequent-name precedence.
         CollectionAssert.AreEqual(
-            new[] { @"C:\atlas", @"D:\Projects\code-atlas" },
+            new[] { @"D:\Projects\code-atlas", @"C:\atlas" },
             ranked.Select(r => r.FullPath).ToList());
     }
 
