@@ -122,8 +122,8 @@ public sealed class RankPolicyV3Tests
             Grade(MatchEvidenceGrade.DirectApproximate));
 
         var lowExact = RankPolicyV3.BuildKey(
-            Signals("low-exact.lnk", @"D:\Low\low-exact.lnk", Strong(), IndexRuleEffect.Low, historyScoreX100: 800, typeRank: 0),
-            HistoryTier.H5,
+            Signals("low-exact.lnk", @"D:\Low\low-exact.lnk", Strong(), IndexRuleEffect.Low, typeRank: 0),
+            HistoryTier.None,
             Grade(MatchEvidenceGrade.ExactIdentity));
 
         var ordered = new[] { lowExact, plainWeak, favoriteWeak, plainExact, favoriteStrong, pinnedWeak };
