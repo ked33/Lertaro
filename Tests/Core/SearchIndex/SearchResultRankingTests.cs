@@ -84,6 +84,32 @@ public sealed class SearchResultRankingTests
     }
 
     [TestMethod]
+    public void Decorate_FrequentWholeWordLowFolderPrecedesExactFileInBothComparisons()
+    {
+        const string queryText = "codex";
+        var query = FuzzyQuery.Parse(queryText);
+        var folder = Result(@"C:\Users\Yz\.codex", PackRank(query.Rank(".codex")), isDir: true);
+        var exact = Result(@"D:\work\codex.txt", PackRank(query.Rank("codex.txt")));
+        var context = new RankContext(
+            (path, _) => new PriorityVerdict(
+                string.Equals(path, folder.Path, StringComparison.OrdinalIgnoreCase)
+                    ? IndexRuleEffect.Low
+                    : IndexRuleEffect.Normal,
+                false),
+            new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { [folder.Path] = 500 },
+            query: queryText);
+
+        SearchResultRanking.Decorate(folder, context);
+        SearchResultRanking.Decorate(exact, context);
+
+        Assert.AreEqual((byte)RankSection.Boosted, (byte)(folder.RankFlags & SectionMask));
+        Assert.AreNotEqual(0, folder.RankScore & SearchResultRanking.FlagFrequentName);
+        Assert.IsLessThan(exact.RankOrderKey, folder.RankOrderKey);
+        Assert.IsLessThan(0, RankedSearchResultComparer.Instance.CompareSlow(folder, exact));
+        Assert.IsLessThan(0, RankedSearchResultComparer.Instance.Compare(folder, exact));
+    }
+
+    [TestMethod]
     public void Decorate_PathSearchDoesNotInterpretWeightAsFrequentWholeWord()
     {
         var row = Result(@"D:\work\demo.txt", StrongKey());

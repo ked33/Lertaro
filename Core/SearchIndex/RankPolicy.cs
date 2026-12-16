@@ -6,8 +6,8 @@ namespace Lertaro.Core.SearchIndex;
 // only the quick/inline window carries the configured result-type order:
 //
 //   Section 0 Pinned       explicit High+AlwaysTop pins first, then strong user Favorites
-//   Section 1 Boosted      ordinary High/Normal textual matches (Grade 0..3: ExactIdentity .. SecondaryField)
-//   Section 2 Low          explicit Low-priority textual matches (Grade 0..3)
+//   Section 1 Boosted      ordinary High/Normal matches plus frequent literal whole-word matches
+//   Section 2 Low          explicit Low-priority textual matches outside the frequent-name exception
 //   Section 3 HistoryTail  pure learned query->path history associations (Grade 4, never jumps ahead of text)
 
 public enum RankSection
@@ -92,7 +92,7 @@ public static class RankPolicy
     // Keep the original grade for diagnostics and for ordering within each group.
     internal static bool IsFrequentName(
         RankSection section, HistoryTier tier, MatchEvidenceGrade grade, int matchTier, int shape) =>
-        section == RankSection.Boosted
+        (section is RankSection.Boosted or RankSection.Low)
         && tier is HistoryTier.H3 or HistoryTier.H5
         && matchTier == MatchRank.TierName
         && (grade == MatchEvidenceGrade.ExactIdentity
@@ -181,6 +181,10 @@ public static class RankPolicy
         var section = Section(s.Priority, explicitAlwaysTop, favoritePin, s.IsHistoryOnly, grade);
         var effectiveTier = EffectiveHistoryTier(tier, grade, s.IsHistoryOnly);
         var historyTie = HistoryTie(s.IsHistoryOnly, effectiveTier, s.HistoryScoreX100, grade);
+        var frequentName = evidence.DirectText
+                           && IsFrequentName(section, effectiveTier, grade, s.Match.Tier, s.Match.Shape);
+        if (frequentName && section == RankSection.Low)
+            section = RankSection.Boosted;
         var diagScore = DiagnosticScore(section, explicitAlwaysTop, favoritePin, grade, s.Priority, effectiveTier);
 
         return new RankKey(
@@ -201,7 +205,7 @@ public static class RankPolicy
             s.Priority,
             effectiveTier,
             s.TypeRankApplies,
-            evidence.DirectText && IsFrequentName(section, effectiveTier, grade, s.Match.Tier, s.Match.Shape));
+            frequentName);
     }
 
     // Quick Search caps exact file/folder names at DirectStrong when another non-file type leads

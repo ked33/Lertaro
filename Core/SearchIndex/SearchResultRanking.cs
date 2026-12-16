@@ -61,6 +61,8 @@ public static class SearchResultRanking
         // Path searches pack a different weight in the name-quality bits.
         var frequentName = context?.IsNameQuery == true
             && RankPolicy.IsFrequentName(section, tier, grade, matchTier, shape);
+        if (frequentName && section == RankSection.Low)
+            section = RankSection.Boosted;
         var diagScore = RankPolicy.DiagnosticScore(section, explicitAlwaysTop, favoritePin, grade, verdict.Effect, tier);
 
         result.HistoryScoreX100 = scoreX100;

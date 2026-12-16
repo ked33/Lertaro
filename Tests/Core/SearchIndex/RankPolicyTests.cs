@@ -94,10 +94,10 @@ public sealed class RankPolicyTests
     public void Compare_FrequentWholeWordBeatsExactNames_ButPrefixesAndSubstringsDoNot()
     {
         var query = FuzzyQuery.Parse("demo");
-        RankKey Key(string name, HistoryTier tier, bool isDir = false)
+        RankKey Key(string name, HistoryTier tier, bool isDir = false, IndexRuleEffect priority = IndexRuleEffect.Normal)
         {
             var match = query.RankWithEvidence(name, MatchEvidenceField.FileName, isDirectory: isDir);
-            return KeyOf(Signals(name: name, path: @"D:\work\" + name, match: match.Rank,
+            return KeyOf(Signals(priority: priority, name: name, path: @"D:\work\" + name, match: match.Rank,
                 historyScoreX100: tier == HistoryTier.H5 ? 800 : tier == HistoryTier.H3 ? 300 : 0,
                 isDir: isDir, demoteDirectoryIdentity: false), tier, match.Evidence);
         }
@@ -105,11 +105,14 @@ public sealed class RankPolicyTests
         var exact = Key("demo.txt", HistoryTier.None);
         var folder = Key("demo", HistoryTier.None, isDir: true);
         var frequent = Key("project - demo", HistoryTier.H3, isDir: true);
+        var lowFrequent = Key(".demo", HistoryTier.H5, isDir: true, priority: IndexRuleEffect.Low);
         var comparer = RankKeyComparer.Instance;
 
         Assert.AreEqual(MatchEvidenceGrade.DirectStrong, frequent.Grade);
         Assert.IsLessThan(0, comparer.Compare(frequent, exact));
         Assert.IsLessThan(0, comparer.Compare(frequent, folder));
+        Assert.AreEqual((byte)RankSection.Boosted, lowFrequent.Section);
+        Assert.IsLessThan(0, comparer.Compare(lowFrequent, exact));
         Assert.IsLessThan(0, comparer.Compare(Key("demo-project", HistoryTier.H5), frequent));
         Assert.IsLessThan(0, comparer.Compare(Key("demo.txt", HistoryTier.H3), frequent));
         Assert.IsLessThan(0, comparer.Compare(exact, Key("democracy", HistoryTier.H5)));
@@ -129,7 +132,13 @@ public sealed class RankPolicyTests
         Assert.IsFalse(KeyOf(signals, HistoryTier.H5, keyword).FrequentName);
         Assert.IsFalse(KeyOf(signals with { Match = Strong(tier: MatchRank.TierInitials) }, HistoryTier.H5, direct).FrequentName);
         Assert.IsFalse(KeyOf(signals with { IsHistoryOnly = true }, HistoryTier.H5, direct).FrequentName);
-        Assert.IsFalse(KeyOf(signals with { Priority = IndexRuleEffect.Low }, HistoryTier.H5, direct).FrequentName);
+        var lowFrequent = KeyOf(signals with { Priority = IndexRuleEffect.Low }, HistoryTier.H5, direct);
+        Assert.IsTrue(lowFrequent.FrequentName);
+        Assert.AreEqual((byte)RankSection.Boosted, lowFrequent.Section);
+        Assert.IsFalse(KeyOf(
+            signals with { Priority = IndexRuleEffect.Low, Match = Strong(shape: MatchRank.ShapeWordStart) },
+            HistoryTier.H5,
+            EvidenceOf(MatchEvidenceGrade.DirectStrong)).FrequentName);
     }
 
     [TestMethod]
@@ -139,7 +148,13 @@ public sealed class RankPolicyTests
         {
             KeyOf(Signals(isHistoryOnly: true, historyScoreX100: 800, name: "learned", path: @"D:\Learned\archive.bin"), HistoryTier.H5),
             KeyOf(Signals(IndexRuleEffect.Low, strong: false, name: "low-weak", path: @"D:\Low\misc.txt")),
-            KeyOf(Signals(IndexRuleEffect.Low, name: "low-exact", path: @"D:\Low\report.pdf"), HistoryTier.H5, EvidenceOf(MatchEvidenceGrade.ExactIdentity)),
+            KeyOf(Signals(
+                IndexRuleEffect.Low,
+                name: "low-exact",
+                path: @"D:\Low\report.pdf",
+                match: Strong(shape: MatchRank.ShapeWordStart)),
+                HistoryTier.H5,
+                EvidenceOf(MatchEvidenceGrade.DirectStrong)),
             KeyOf(Signals(IndexRuleEffect.High, typeRank: 0, name: "sec", path: @"D:\High\target-match.lnk"), HistoryTier.None, EvidenceOf(MatchEvidenceGrade.SecondaryField)),
             KeyOf(Signals(IndexRuleEffect.High, strong: false, typeRank: 0, name: "approx-high", path: @"D:\High\r-e-p-o-r-t.txt")),
             KeyOf(Signals(isFavorite: true, strong: false, typeRank: 2, name: "approx-fav", path: @"D:\Fav\r-e-p-o-r-t.txt")),
