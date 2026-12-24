@@ -1,3 +1,4 @@
+using System.IO;
 using Lertaro.Plugins.Arke.Automation;
 using Lertaro.Plugins.Arke.Win32;
 using Lertaro.PluginSdk.Abstractions.Plugins.WindowAdapters;
