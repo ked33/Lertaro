@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Text;
+using Lertaro.PluginSdk.Abstractions.Plugins.WindowAdapters;
 using Lertaro.PluginSdk.Helpers;
+using Lertaro.PluginSdk.Registries;
 
 namespace Lertaro.Core.Hook;
 
@@ -15,11 +17,11 @@ internal sealed class ExplorerRecentFolderTracker : IDisposable
     private readonly Func<IntPtr, (IntPtr Tab, string? Path)> _read;
     private readonly Func<IntPtr, IntPtr, bool> _stillActive;
     private readonly int _quietMs;
+    private IntPtr _lastCheckedForeground;
     private bool _enabled, _disposed, _reading, _pending;
 
     public ExplorerRecentFolderTracker(Func<IntPtr, string> processName, Action<IntPtr, string, long> visited)
-        : this(visited, ReadNative,
-            (target, tab) => ExplorerNativeHooks.GetForegroundWindow() == target && ExplorerFolderPathReader.GetActiveTab(target) == tab)
+        : this(visited, target => ReadTarget(target, processName), IsStillActive)
     {
         _processName = processName;
     }
@@ -35,11 +37,88 @@ internal sealed class ExplorerRecentFolderTracker : IDisposable
         _timer = new Timer(_ => StartRead(), null, Timeout.Infinite, Timeout.Infinite);
     }
 
-    private static (IntPtr Tab, string? Path) ReadNative(IntPtr target)
+    private static (IntPtr Tab, string? Path) ReadTarget(IntPtr target, Func<IntPtr, string> processName)
     {
         if (ExplorerNativeHooks.GetForegroundWindow() != target) return (IntPtr.Zero, null);
-        var tab = ExplorerFolderPathReader.GetActiveTab(target);
-        return (tab, ExplorerFolderPathReader.Read(target, tab));
+        var className = GetClassName(target);
+        var proc = processName(target);
+        if (RecentFolderVisitState.IsExplorer(className, proc))
+        {
+            var tab = ExplorerFolderPathReader.GetActiveTab(target);
+            return (tab, ExplorerFolderPathReader.Read(target, tab));
+        }
+
+        return (IntPtr.Zero, ReadCollectorPath(target, className, proc, ActivePathCollectorRegistry.GetCollectors()));
+    }
+
+    private static bool IsStillActive(IntPtr target, IntPtr tab) =>
+        ExplorerNativeHooks.GetForegroundWindow() == target
+        && (tab == IntPtr.Zero || ExplorerFolderPathReader.GetActiveTab(target) == tab);
+
+    private static string GetClassName(IntPtr hwnd)
+    {
+        var name = new StringBuilder(128);
+        ExplorerNativeHooks.GetClassName(hwnd, name, name.Capacity);
+        return name.ToString();
+    }
+
+    internal static bool IsTrackableWindow(
+        IntPtr hwnd,
+        string className,
+        string processName,
+        bool isDesktop,
+        IEnumerable<IInlineSearchAdapter> adapters,
+        IEnumerable<IActivePathCollector> collectors)
+    {
+        if (hwnd == IntPtr.Zero || isDesktop) return false;
+        if (RecentFolderVisitState.IsExplorer(className, processName)) return true;
+
+        var isFileManagerHost = false;
+        foreach (var adapter in adapters)
+        {
+            try
+            {
+                if (adapter.IsFileExplorer && adapter.CanRecognizeHost(hwnd, className, processName))
+                {
+                    isFileManagerHost = true;
+                    break;
+                }
+            }
+            catch { }
+        }
+        if (!isFileManagerHost) return false;
+
+        foreach (var collector in collectors)
+        {
+            try
+            {
+                if (collector.CanHandle(hwnd, className, processName)) return true;
+            }
+            catch { }
+        }
+        return false;
+    }
+
+    internal static string? ReadCollectorPath(
+        IntPtr target,
+        string className,
+        string processName,
+        IEnumerable<IActivePathCollector> collectors)
+    {
+        foreach (var collector in collectors)
+        {
+            try
+            {
+                if (!collector.CanHandle(target, className, processName)) continue;
+                var path = collector.TryGetPath(target, className, target, className, processName);
+                if (!string.IsNullOrWhiteSpace(path)) return path;
+            }
+            catch (Exception ex)
+            {
+                Logger.Log($"[RecentFolders] Path collector '{collector.Name}' failed: {ex.Message}", LogLevel.Warn);
+            }
+        }
+        return null;
     }
 
     public void Configure(bool enabled)
@@ -48,6 +127,7 @@ internal sealed class ExplorerRecentFolderTracker : IDisposable
         {
             if (_disposed || _enabled == enabled) return;
             _enabled = enabled;
+            _lastCheckedForeground = IntPtr.Zero;
             _state.ChangeTarget(IntPtr.Zero, reset: true);
             _pending = false;
             _timer.Change(Timeout.Infinite, Timeout.Infinite);
@@ -61,18 +141,30 @@ internal sealed class ExplorerRecentFolderTracker : IDisposable
         {
             if (_disposed || !_enabled) return;
             var foreground = ExplorerNativeHooks.GetForegroundWindow();
-            // Foreground changes also clear deduplication when the user leaves Explorer.
+            // Foreground changes also clear deduplication when the user leaves a file manager.
             if (eventType != ExplorerNativeHooks.EVENT_SYSTEM_FOREGROUND && eventHwnd != foreground
                 && ExplorerNativeHooks.GetAncestor(eventHwnd, 2 /* GA_ROOT */) != foreground) return;
-            if (foreground != _state.Target || eventType == ExplorerNativeHooks.EVENT_SYSTEM_FOREGROUND)
+            if (foreground != _lastCheckedForeground || eventType == ExplorerNativeHooks.EVENT_SYSTEM_FOREGROUND)
             {
-                var name = new StringBuilder(128);
-                ExplorerNativeHooks.GetClassName(foreground, name, name.Capacity);
-                var native = RecentFolderVisitState.IsExplorer(name.ToString(), _processName(foreground));
-                _state.ChangeTarget(native ? foreground : IntPtr.Zero);
+                _lastCheckedForeground = foreground;
+                var trackable = foreground != IntPtr.Zero && IsTrackableFileManager(foreground);
+                _state.ChangeTarget(trackable ? foreground : IntPtr.Zero);
             }
             Request(_state.Target);
         }
+    }
+
+    private bool IsTrackableFileManager(IntPtr foreground)
+    {
+        var isDesktop = ExplorerNativeHooks.IsDesktopWindow(foreground, out var className);
+        if (isDesktop) return false;
+        return IsTrackableWindow(
+            foreground,
+            className,
+            _processName(foreground),
+            isDesktop: false,
+            InlineSearchAdapterRegistry.GetAdapters(),
+            ActivePathCollectorRegistry.GetCollectors());
     }
 
     internal void Request(IntPtr target)

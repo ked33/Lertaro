@@ -1,0 +1,9 @@
+{
+  "Plugins_Arke_EnableInlineSearch": "Enable Inline Search",
+  "Plugins_Arke_EnableInlineSearchDesc": "Allow typing or pressing hotkeys in Arke to summon inline search",
+  "Plugins_Arke_EnableQuickNav": "Enable Quick Navigation Menu",
+  "Plugins_Arke_EnableQuickNavDesc": "Allow middle-clicking in Arke's window to summon the Quick Navigation menu",
+  "Arke_PluginDesc": "Arke integration plugin. Reads active and opened folders in Arke for quick jumping, inline search, and file location.",
+  "Plugin_Comp_Desc_ArkePathCollector": "Automatically captures active and opened folder paths from Arke windows.",
+  "Plugin_Comp_Desc_ArkeInlineSearchAdapter": "Provides inline typing-driven pinyin/fuzzy search and navigation inside Arke windows."
+}
