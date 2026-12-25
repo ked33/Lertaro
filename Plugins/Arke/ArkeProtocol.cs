@@ -132,7 +132,7 @@ internal static class ArkeProtocol
     /// Builds an Arke v1 "open" JSON payload. Folders are entered directly when executing;
     /// files and any locate request open the parent directory with the item selected.
     /// </summary>
-    internal static string? BuildOpenRequestJson(string targetPath, bool isDirectory, bool locate)
+    internal static string? BuildOpenRequestJson(string targetPath, bool isDirectory, bool locate, bool newTab = false)
     {
         if (string.IsNullOrWhiteSpace(targetPath))
             return null;
@@ -165,6 +165,8 @@ internal static class ArkeProtocol
         writer.WriteNumber("v", 1);
         writer.WriteString("cmd", "open");
         writer.WriteString("path", folderPath);
+        if (newTab)
+            writer.WriteBoolean("new_tab", true);
         if (selectName != null)
         {
             writer.WriteStartArray("select");

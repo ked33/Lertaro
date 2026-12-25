@@ -62,13 +62,13 @@ internal static class QuickNavigationHookHandlers
             }
 
             if (!IsCurrent()) return;
-            if (!QuickNavigationTriggerGate.CanShow(host.Hwnd, host.Process, host.ClassName, host.IsDesktop, x, y, triggerType)
+            if (!QuickNavigationTriggerGate.CanShow(host.Hwnd, host.Process, host.ClassName, host.IsDesktop, x, y, triggerType, out var tabAdapter)
                 && !(triggerType == MouseTriggerType.MiddleClick && FileDialogQuickNavGate.CanShow(host.Hwnd, host.Process, host.ClassName, x, y))) return;
 
             var capture = triggerType == MouseTriggerType.MiddleClick && !host.IsDesktop
                 && host.Process.Equals("explorer", StringComparison.OrdinalIgnoreCase)
                 ? ExplorerHoveredFolder.CaptureAsync(host.Hwnd, x, y) : null;
-            _ = ShowAfterHoverCaptureAsync(dispatcher, x, y, IsCurrent, capture, fromMiddleClick);
+            _ = ShowAfterHoverCaptureAsync(dispatcher, x, y, IsCurrent, capture, fromMiddleClick, tabAdapter);
         });
     }
 
@@ -77,7 +77,7 @@ internal static class QuickNavigationHookHandlers
             && string.Equals(expectedPath, actualPath, StringComparison.OrdinalIgnoreCase);
 
     private static async Task ShowAfterHoverCaptureAsync(Dispatcher dispatcher, int x, int y, Func<bool> isCurrent,
-        Task<string?>? capture, bool fromMiddleClick)
+        Task<string?>? capture, bool fromMiddleClick, IQuickNavigationTabAdapter? tabAdapter)
     {
         string? hoveredFolder = null;
         try
@@ -90,7 +90,7 @@ internal static class QuickNavigationHookHandlers
         {
             Logger.Log($"[QuickNavigation] Hover capture failed: {ex.Message}", LogLevel.Debug);
         }
-        _ = dispatcher.BeginInvoke(() => QuickNavigationMenu.Show(x, y, hoveredFolder, isCurrent, fromMiddleClick));
+        _ = dispatcher.BeginInvoke(() => QuickNavigationMenu.Show(x, y, hoveredFolder, isCurrent, fromMiddleClick, tabAdapter));
     }
 
     private static QuickNavMiddleClickActivation.Host? ResolveMiddleClickHost(QuickNavMiddleClickActivation.Host before,

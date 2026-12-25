@@ -105,3 +105,10 @@ public interface IInlineSearchAdapter : IPluginComponent
     /// </summary>
     void OnSearchFinished(IntPtr hwnd, bool executed) { }
 }
+
+/// <summary>Handles both buttons on paths in a middle-click Quick Navigation menu.
+/// Called off the App UI thread with the original host window and a resolved filesystem path.</summary>
+public interface IQuickNavigationTabAdapter : IInlineSearchAdapter
+{
+    bool OpenQuickNavItem(IntPtr hwnd, string path, bool isDirectory, bool newTab);
+}

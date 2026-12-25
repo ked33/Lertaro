@@ -1,9 +1,11 @@
 using System.IO;
 using System.Diagnostics;
 
+using Lertaro.App.Services.Plugin;
 using Lertaro.App.Views.InlineSearchWindow.Helpers;
 using Lertaro.Core;
 using Lertaro.Core.Wire;
+using Lertaro.PluginSdk.Abstractions.Plugins;
 using Lertaro.PluginSdk.Abstractions.Plugins.WindowAdapters;
 using Lertaro.PluginSdk.Helpers;
 using Lertaro.Core.Hook.Commands;
@@ -15,10 +17,38 @@ namespace Lertaro.App.Services.ShellMenu.QuickNav;
 // while, and its own helper window stealing (then later releasing) foreground perturbs ExplorerTracker's
 // live state in the meantime. DialogHwnd being IntPtr.Zero means no dialog was active at capture time;
 // ActiveAdapter being null means no file-manager adapter matched the active host at capture time.
-public readonly record struct QuickNavTriggerContext(IntPtr DialogHwnd, IntPtr ActiveHwnd, IInlineSearchAdapter? ActiveAdapter, bool IsDesktop);
+public readonly record struct QuickNavTriggerContext(IntPtr DialogHwnd, IntPtr ActiveHwnd,
+    IInlineSearchAdapter? ActiveAdapter, bool IsDesktop, IQuickNavigationTabAdapter? TabAdapter = null);
 
 public static class QuickNavigationNavigator
 {
+    // Only the middle-click gate supplies a tab adapter. Resolve while the menu is open, then
+    // dispatch once after it closes. A late reply must never launch a second copy in Explorer.
+    internal static Action? GetTabAction(QuickNavTriggerContext trigger, DynamicMenuItem item,
+        string? path, bool canNavigate, bool newTab)
+    {
+        if (trigger.TabAdapter is not { } adapter || trigger.ActiveHwnd == IntPtr.Zero
+            || trigger.DialogHwnd != IntPtr.Zero || trigger.IsDesktop || !canNavigate
+            || !item.IsActionable || item.IsDisabled || item.OnExecute != null
+            || string.IsNullOrEmpty(path) || Helpers.FavoriteUrlHelper.IsWebUrl(path))
+            return null;
+
+        var target = ResolveNavigationPath(path);
+        if (!Path.IsPathFullyQualified(target) || UserPathResolver.IsVirtualPath(target)) return null;
+
+        var isDirectory = item.HasSubMenu;
+        return () =>
+        {
+            try
+            {
+                if (!PluginPerformanceMonitor.Measure(adapter,
+                    () => adapter.OpenQuickNavItem(trigger.ActiveHwnd, target, isDirectory, newTab)))
+                    Logger.Log("[QuickNavigation] The host did not confirm tab navigation.", LogLevel.Warn);
+            }
+            catch (Exception ex) { Logger.Log($"[QuickNavigation] Tab navigation failed: {ex.Message}", LogLevel.Warn); }
+        };
+    }
+
     // isDir: already known by the caller (e.g. QuickNavigationMenu's item.HasSubMenu) -- see
     // InlineAdapterIpcCoordinator.ExecuteItem for why the Hook process must never be asked to re-derive
     // this itself via Directory.Exists/File.Exists.

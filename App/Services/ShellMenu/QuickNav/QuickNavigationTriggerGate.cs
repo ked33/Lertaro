@@ -12,14 +12,22 @@ namespace Lertaro.App.Services.ShellMenu.QuickNav;
 // their hosts, so it belongs here alongside FileDialogQuickNavGate rather than behind a plugin interface.
 internal static class QuickNavigationTriggerGate
 {
-    public static bool CanShow(IntPtr activeHwnd, string processName, string className, bool isDesktop, int x, int y, MouseTriggerType triggerType)
+    public static bool CanShow(IntPtr activeHwnd, string processName, string className, bool isDesktop, int x, int y,
+        MouseTriggerType triggerType, out IQuickNavigationTabAdapter? tabAdapter)
     {
+        tabAdapter = null;
         if (string.Equals(processName, "explorer", StringComparison.OrdinalIgnoreCase) || isDesktop)
         {
             return CanShowInExplorer(activeHwnd, isDesktop, x, y, triggerType);
         }
 
-        return CanShowInOtherFileManager(activeHwnd, processName, className, x, y, triggerType);
+        if (triggerType != MouseTriggerType.MiddleClick) return false;
+        var adapter = FindFileManagerAdapter(PluginSdk.Registries.InlineSearchAdapterRegistry.GetAdapters(), activeHwnd, className, processName);
+        if (adapter == null || !CanShowInOtherFileManager(activeHwnd, adapter, x, y)) return false;
+
+        // Keep the adapter that accepted this gesture even when inline search is disabled.
+        tabAdapter = adapter as IQuickNavigationTabAdapter;
+        return true;
     }
 
     private static bool CanShowInExplorer(IntPtr activeHwnd, bool trackedDesktop, int x, int y, MouseTriggerType triggerType)
@@ -79,13 +87,8 @@ internal static class QuickNavigationTriggerGate
     // Restricted to middle-click: these hosts give no reliable way to tell "clicked an item" from "clicked empty
     // space", and double-clicking an item there already navigates into it -- popping this menu on top of
     // that would be confusing. Middle-click carries no such default action in these hosts.
-    private static bool CanShowInOtherFileManager(IntPtr activeHwnd, string processName, string className, int x, int y, MouseTriggerType triggerType)
+    private static bool CanShowInOtherFileManager(IntPtr activeHwnd, IInlineSearchAdapter adapter, int x, int y)
     {
-        if (triggerType != MouseTriggerType.MiddleClick) return false;
-
-        var adapter = FindFileManagerAdapter(PluginSdk.Registries.InlineSearchAdapterRegistry.GetAdapters(), activeHwnd, className, processName);
-        if (adapter == null) return false;
-
         var hwndUnderCursor = PointNative.WindowFromPoint(new PointNative.POINT { x = x, y = y });
         if (hwndUnderCursor == IntPtr.Zero) return false;
 

@@ -49,7 +49,8 @@ public static class QuickNavigationMenu
 
     public static void Show(int mouseX, int mouseY) => Show(mouseX, mouseY, null, null);
 
-    internal static void Show(int mouseX, int mouseY, string? hoveredFolder, Func<bool>? isCurrentTrigger, bool fromMiddleClick = false)
+    internal static void Show(int mouseX, int mouseY, string? hoveredFolder, Func<bool>? isCurrentTrigger,
+        bool fromMiddleClick = false, IQuickNavigationTabAdapter? tabAdapter = null)
     {
         if (isCurrentTrigger?.Invoke() == false) return;
         var tracker = InlineSearchManager.Instance.ExplorerTracker;
@@ -61,7 +62,8 @@ public static class QuickNavigationMenu
             DialogHwnd: tracker.IsExplorerOrDesktopActive && tracker.IsActiveWindowDialog ? tracker.ActiveHwnd : IntPtr.Zero,
             ActiveHwnd: tracker.ActiveHwnd,
             ActiveAdapter: tracker.ActiveInlineAdapter,
-            IsDesktop: tracker.IsDesktop);
+            IsDesktop: tracker.IsDesktop,
+            TabAdapter: tabAdapter);
 
         var path = tracker.ActivePath;
         var contextDirectory = path;

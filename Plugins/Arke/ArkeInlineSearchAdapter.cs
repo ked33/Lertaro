@@ -10,7 +10,7 @@ namespace Lertaro.Plugins.Arke;
 /// Inline-search and Quick Navigation integration for Arke (ArkeWindow).
 /// Reads active folders and drives navigation through Arke's v1 WM_COPYDATA JSON API.
 /// </summary>
-public sealed class ArkeInlineSearchAdapter : IInlineSearchAdapter
+public sealed class ArkeInlineSearchAdapter : IQuickNavigationTabAdapter
 {
     public string Name => "Arke";
 
@@ -36,6 +36,10 @@ public sealed class ArkeInlineSearchAdapter : IInlineSearchAdapter
     public bool ExecuteItem(IntPtr hwnd, string path, string searchInput) =>
         ExecuteItemCore(hwnd, path, ArkeIpcClient.SendOpen);
 
+    public bool OpenQuickNavItem(IntPtr hwnd, string path, bool isDirectory, bool newTab) =>
+        ArkeIpcClient.IsArkeWindow(hwnd)
+        && ExecuteItemCore(hwnd, path, ArkeIpcClient.SendOpen, isDirectory, newTab);
+
     public bool LocateItem(IntPtr hwnd, string path) =>
         LocateItemCore(hwnd, path, ArkeIpcClient.SendOpen);
 
@@ -47,15 +51,16 @@ public sealed class ArkeInlineSearchAdapter : IInlineSearchAdapter
     internal static string? GetSearchScopeCore(IntPtr hwnd, Func<IntPtr, string?> queryState) =>
         hwnd == IntPtr.Zero ? null : ArkeProtocol.TryGetActiveFolder(queryState(hwnd), hwnd);
 
-    internal static bool ExecuteItemCore(IntPtr hwnd, string path, Func<IntPtr, string, bool> sendOpen)
+    internal static bool ExecuteItemCore(IntPtr hwnd, string path, Func<IntPtr, string, bool> sendOpen,
+        bool? isDirectory = null, bool newTab = false)
     {
         if (hwnd == IntPtr.Zero || string.IsNullOrEmpty(path))
             return false;
 
         try
         {
-            var isDir = Path.EndsInDirectorySeparator(path);
-            var request = ArkeProtocol.BuildOpenRequestJson(path, isDirectory: isDir, locate: false);
+            var isDir = isDirectory ?? Path.EndsInDirectorySeparator(path);
+            var request = ArkeProtocol.BuildOpenRequestJson(path, isDir, locate: false, newTab: newTab);
             return request != null && sendOpen(hwnd, request);
         }
         catch

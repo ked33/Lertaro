@@ -60,6 +60,7 @@ public sealed class ArkePluginTests
         using var executeDoc = JsonDocument.Parse(executePayload);
         Assert.AreEqual(@"D:\Work", executeDoc.RootElement.GetProperty("path").GetString());
         Assert.IsFalse(executeDoc.RootElement.TryGetProperty("select", out _));
+        Assert.IsFalse(executeDoc.RootElement.TryGetProperty("new_tab", out _));
 
         string? locatePayload = null;
         Assert.IsTrue(ArkeInlineSearchAdapter.LocateItemCore(new(0x100), @"D:\Work\Sub\", (_, payload) =>
@@ -73,6 +74,34 @@ public sealed class ArkePluginTests
         Assert.AreEqual("Sub", locateDoc.RootElement.GetProperty("select")[0].GetString());
 
         Assert.IsFalse(ArkeInlineSearchAdapter.LocateItemCore(new(0x100), @"C:\", (_, _) => true));
+    }
+
+    [TestMethod]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    public void QuickNavUsesTheRequestedTabAndPreservesFileSelection(bool directory, bool newTab)
+    {
+        var hwnd = new IntPtr(0x123);
+        var target = directory ? @"D:\Work" : @"D:\Work\report.pdf";
+        string? payload = null;
+        Assert.IsTrue(ArkeInlineSearchAdapter.ExecuteItemCore(hwnd, target, (window, json) =>
+        {
+            payload = json;
+            return window == hwnd;
+        }, directory, newTab));
+
+        Assert.IsNotNull(payload);
+        using var doc = JsonDocument.Parse(payload);
+        var request = doc.RootElement;
+        Assert.AreEqual("open", request.GetProperty("cmd").GetString());
+        Assert.AreEqual(@"D:\Work", request.GetProperty("path").GetString());
+        Assert.AreEqual(newTab, request.TryGetProperty("new_tab", out var flag) && flag.GetBoolean());
+        if (directory)
+            Assert.IsFalse(request.TryGetProperty("select", out _));
+        else
+            Assert.AreEqual("report.pdf", request.GetProperty("select")[0].GetString());
     }
 
     [TestMethod]

@@ -221,8 +221,15 @@ internal static class QuickNavigationMenuContentExtensions
 
         var canNavigate = IsPathAvailable(item, itemPath);
 
-        Action triggerAction = () =>
+        void TriggerAction(bool newTab)
         {
+            var tabAction = QuickNavigationNavigator.GetTabAction(trigger, item, itemPath, canNavigate, newTab);
+            if (newTab && tabAction == null)
+            {
+                if (enableRightClick) PluginContextMenuHelper.Show(canNavigate, itemPath, item.HasSubMenu, menuItem, contextMenu);
+                return;
+            }
+
             // Pure navigation categories are marked non-actionable by their provider, while a real
             // directory with an available path remains actionable even at the root level. Both paths
             // still expand on hover/keyboard-focus/right-arrow; this gate only controls click/Enter.
@@ -235,7 +242,9 @@ internal static class QuickNavigationMenuContentExtensions
             (contextMenu.PlacementTarget as Window)?.Hide();
             Application.Current.Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (item.HasSubMenu)
+                if (tabAction != null)
+                    _ = Task.Run(tabAction);
+                else if (item.HasSubMenu)
                 {
                     if (canNavigate) QuickNavigationNavigator.NavigateOrOpen(itemPath!, isDir: true, trigger);
                 }
@@ -250,8 +259,9 @@ internal static class QuickNavigationMenuContentExtensions
                         PluginPerformanceMonitor.Measure(provider, () => provider.ExecuteCommand(result, item.CommandId, IntPtr.Zero));
                 }
             }), System.Windows.Threading.DispatcherPriority.Background);
-        };
+        }
 
+        Action triggerAction = () => TriggerAction(newTab: false);
         AttachMiddleClick(menuItem, item, canNavigate, () =>
         {
             if (!CanExecutePath(item, itemPath)) return;
@@ -262,24 +272,16 @@ internal static class QuickNavigationMenuContentExtensions
                 System.Windows.Threading.DispatcherPriority.Background);
         });
 
-        // Always intercept the right-click, even when the flyout itself is disabled (root items): WPF's
-        // own MenuItem raises Click for a right mouse-button release too, not just left, so an
-        // unhandled right-click here was falling through to the same triggerAction() a left-click uses
-        // -- right-clicking a root-level leaf command silently ran it instead of doing nothing. Swallowing
-        // it unconditionally (e.Handled = true) and only actually showing the flyout when enableRightClick
-        // is set keeps root items truly inert on right-click, same as they already are on left-click.
+        // Consume the release even on root rows without a flyout. Otherwise WPF also raises
+        // Click and navigates the current tab after the new-tab request.
+        menuItem.AddHandler(UIElement.PreviewMouseRightButtonUpEvent, new MouseButtonEventHandler((s, e) =>
         {
-            Action triggerRightClickAction = () => PluginContextMenuHelper.Show(canNavigate, itemPath, item.HasSubMenu, menuItem, contextMenu);
-
-            menuItem.AddHandler(UIElement.PreviewMouseRightButtonUpEvent, new MouseButtonEventHandler((s, e) =>
+            if (QuickNavigationMenu.FindVisualParent<MenuItem>(e.OriginalSource as DependencyObject) == menuItem)
             {
-                if (QuickNavigationMenu.FindVisualParent<MenuItem>(e.OriginalSource as DependencyObject) == menuItem)
-                {
-                    e.Handled = true;
-                    if (enableRightClick) triggerRightClickAction();
-                }
-            }), handledEventsToo: true);
-        }
+                e.Handled = true;
+                TriggerAction(newTab: true);
+            }
+        }), handledEventsToo: true);
 
         if (item.HasSubMenu && item.SubMenuHandle != IntPtr.Zero)
         {
