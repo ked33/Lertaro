@@ -1,6 +1,7 @@
 using System.Reflection;
 
 using Lertaro.Core.Indexer.NetworkDrive;
+using Lertaro.Core.IndexV2.Persistence;
 using Lertaro.Core.SearchIndex.Query;
 
 namespace Lertaro.Core.Tests.Indexer.NetworkDrive;
@@ -8,6 +9,12 @@ namespace Lertaro.Core.Tests.Indexer.NetworkDrive;
 [TestClass]
 public sealed class NetworkIndexerTests
 {
+    // Parallel cases reuse Y and Z with different contents. Keep their snapshots out of the shared drive cache.
+    private readonly DirectoryInfo _snapshots = Directory.CreateTempSubdirectory("lertaro-network-tests-");
+
+    [TestCleanup]
+    public void Cleanup() => _snapshots.Delete(recursive: true);
+
     [TestMethod]
     public void RefreshDrive_PendingProbe_PreservesCachedItemCount()
     {
@@ -33,13 +40,15 @@ public sealed class NetworkIndexerTests
     [DataRow(int.MaxValue)]
     public void SearchSnapshots_CategoryReachesEachShareBeforeItsLimit(int limit)
     {
-        using var first = NetworkIndex.FromStore(BuildShareStore("Y", "report.exe", "report-a.png"));
-        using var second = NetworkIndex.FromStore(BuildShareStore("Z", "report.exe", "report-b.png"));
+        using var first = OpenShare("Y", "report.exe", "report-a.png");
+        using var second = OpenShare("Z", "report.exe", "report-b.png");
         var rows = new List<SearchResult>();
         NetworkIndexerSearchExtensions.SearchSnapshots([first, second], SearchQueryParser.Parse("report"), "report", null,
             limit, rows.Add, CancellationToken.None, category: PluginSdk.Helpers.SearchCategoryFilter.Image);
         Assert.HasCount(Math.Min(2, limit), rows);
         Assert.IsTrue(rows.All(r => r.Name.EndsWith(".png", StringComparison.OrdinalIgnoreCase)));
+        if (limit >= 2)
+            CollectionAssert.AreEquivalent(new[] { "report-a.png", "report-b.png" }, rows.ConvertAll(r => r.Name));
     }
 
     // Regression coverage: "complete" on its own must not count as cached when the pass finished with
@@ -57,10 +66,10 @@ public sealed class NetworkIndexerTests
     [TestMethod]
     public void SearchSnapshots_BoundedLimitKeepsBestMatchesAcrossShares_NotFirstToArrive()
     {
-        using var noisyShare = NetworkIndex.FromStore(BuildShareStore(
+        using var noisyShare = OpenShare(
             "Y",
-            Enumerable.Range(0, 12).Select(i => $"AutofillStates{i}").ToArray()));
-        using var exactShare = NetworkIndex.FromStore(BuildShareStore("Z", "code-atlas"));
+            Enumerable.Range(0, 12).Select(i => $"AutofillStates{i}").ToArray());
+        using var exactShare = OpenShare("Z", "code-atlas");
 
         var hits = new List<SearchResult>();
         NetworkIndexerSearchExtensions.SearchSnapshots(
@@ -76,7 +85,7 @@ public sealed class NetworkIndexerTests
         Assert.AreEqual("code-atlas", hits[0].Name);
     }
 
-    private static FileRecordStore BuildShareStore(string drive, params string[] names)
+    private NetworkIndex OpenShare(string drive, params string[] names)
     {
         var store = new FileRecordStore
         {
@@ -88,6 +97,8 @@ public sealed class NetworkIndexerTests
         store.Records.Add(new FileRecord(1, 1, string.Empty, FileRecordFlags.Directory | FileRecordFlags.SourceRoot));
         for (var i = 0; i < names.Length; i++)
             store.Records.Add(new FileRecord((ulong)(i + 2), 1, names[i], FileRecordFlags.None));
-        return store;
+        var path = Path.Combine(_snapshots.FullName, drive + ".idx");
+        SnapshotWriter.Write(store, path);
+        return NetworkIndex.FromSnapshotFile(drive, path);
     }
 }
