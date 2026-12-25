@@ -265,10 +265,20 @@ internal static class QuickNavigationMenuContentExtensions
         AttachMiddleClick(menuItem, item, canNavigate, () =>
         {
             if (!CanExecutePath(item, itemPath)) return;
+            // Windows Explorer keeps its existing QTTabBar middle-click route. Third-party adapters
+            // such as Arke receive the explicit tab request here instead.
+            var tabAction = trigger.TabAdapter != null
+                ? QuickNavigationNavigator.GetTabAction(trigger, item, itemPath, canNavigate, newTab: true)
+                : null;
             contextMenu.IsOpen = false;
             (contextMenu.PlacementTarget as Window)?.Hide();
             Application.Current.Dispatcher.BeginInvoke(new Action(() =>
-                FileExecutor.OpenFolderWithShell(itemPath!)),
+            {
+                if (tabAction != null)
+                    _ = Task.Run(tabAction);
+                else
+                    FileExecutor.OpenFolderWithShell(itemPath!);
+            }),
                 System.Windows.Threading.DispatcherPriority.Background);
         });
 

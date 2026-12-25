@@ -28,8 +28,6 @@ public sealed class QuickNavigationNavigatorTests
     [TestMethod]
     [DataRow(true, false)]
     [DataRow(true, true)]
-    [DataRow(false, false)]
-    [DataRow(false, true)]
     public void TabAction_UsesCapturedWindowEvenWithInlineSearchDisabled(bool directory, bool newTab)
     {
         var adapter = new TabAdapter();
@@ -44,6 +42,17 @@ public sealed class QuickNavigationNavigatorTests
 
         var opened = Assert.ContainsSingle(adapter.Opens);
         Assert.AreEqual((trigger.ActiveHwnd, Environment.ExpandEnvironmentVariables(path), directory, newTab), opened);
+    }
+
+    [TestMethod]
+    public void TabAction_DoesNotHandleFiles()
+    {
+        var adapter = new TabAdapter();
+        var trigger = new QuickNavTriggerContext(IntPtr.Zero, new IntPtr(42), null, false, adapter);
+        var item = new DynamicMenuItem { HasSubMenu = false };
+
+        Assert.IsNull(QuickNavigationNavigator.GetTabAction(trigger, item, @"D:\Work\report.pdf", true, false));
+        Assert.IsNull(QuickNavigationNavigator.GetTabAction(trigger, item, @"D:\Work\report.pdf", true, true));
     }
 
     [TestMethod]

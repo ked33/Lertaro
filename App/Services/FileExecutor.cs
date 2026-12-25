@@ -73,13 +73,23 @@ public static class FileExecutor
     internal static void OpenFolderWithShell(string path) =>
         ShellThread.Run("ShellFolderLaunch", () => LaunchExistingPath(path, asAdmin: false, openFolderWithShell: true));
 
-    private static void LaunchExistingPath(string path, bool asAdmin, bool openFolderWithShell = false)
+    // An explicit Quick Navigation right-click requests a real Explorer tab even when the general
+    // folder-tab preference is disabled. Keep this on the same STA and serialized tab route as the
+    // normal folder opener, while preferring the Explorer window that owned the captured trigger.
+    internal static void OpenFolderInNewExplorerTab(string path, IntPtr preferredExplorerWindow = default) =>
+        ShellThread.Run("ExplorerTabLaunch", () => LaunchExistingPath(path, asAdmin: false,
+            openFolderInNewExplorerTab: true, preferredExplorerWindow: preferredExplorerWindow));
+
+    private static void LaunchExistingPath(string path, bool asAdmin, bool openFolderWithShell = false,
+        bool openFolderInNewExplorerTab = false, IntPtr preferredExplorerWindow = default)
     {
         try
         {
             // Favorite targets are stored raw (e.g. %USERPROFILE%\Desktop); expand variables before
             // the File.Exists/Directory.Exists checks below so those paths launch correctly.
-            path = openFolderWithShell ? UserPathResolver.ResolveForNavigation(path) : UserPathResolver.Expand(path);
+            path = openFolderWithShell || openFolderInNewExplorerTab
+                ? UserPathResolver.ResolveForNavigation(path)
+                : UserPathResolver.Expand(path);
 
             // A "::{CLSID}"/"shell:..." token names a virtual shell namespace item (e.g. Control Panel,
             // This PC) rather than a real path -- File.Exists/Directory.Exists just return false for it,
@@ -93,14 +103,16 @@ public static class FileExecutor
                 if (openFolderWithShell && isFile) return;
                 var defaultFileManager = openFolderWithShell
                     ? new DefaultFileManagerSetting { Enabled = false, OpenFoldersInNewExplorerTabs = false }
-                    : UserSettings.Load().DefaultFileManager;
+                    : openFolderInNewExplorerTab
+                        ? new DefaultFileManagerSetting { OpenFoldersInNewExplorerTabs = true }
+                        : UserSettings.Load().DefaultFileManager;
 
                 // "Open" remains a normal shell launch for files, while native Explorer folders use the
                 // same new-tab route as "Locate". A configured file manager is intentionally allowed to
                 // keep its own folder-opening behavior.
                 if (!asAdmin && !isVirtual && !isFile && defaultFileManager.OpenFoldersInNewExplorerTabs &&
                     (defaultFileManager is not { Enabled: true } || string.IsNullOrWhiteSpace(defaultFileManager.Path)) &&
-                    TryOpenFolderInNewExplorerTab(path, defaultFileManager))
+                    TryOpenFolderInNewExplorerTab(path, defaultFileManager, preferredExplorerWindow))
                     return;
 
                 // The "runas" verb applies to executables, not documents, so a non-executable file can't
@@ -153,8 +165,9 @@ public static class FileExecutor
         }
     }
 
-    private static bool TryOpenFolderInNewExplorerTab(string path, DefaultFileManagerSetting defaultFileManager) => TryUseExplorerTabs(
-            () => ExplorerTabLocator.TryOpenFolderInNewTab(path),
+    private static bool TryOpenFolderInNewExplorerTab(string path, DefaultFileManagerSetting defaultFileManager,
+        IntPtr preferredExplorerWindow = default) => TryUseExplorerTabs(
+            () => ExplorerTabLocator.TryOpenFolderInNewTab(path, preferredExplorerWindow),
             () =>
             {
                 // Keep the first folder on the documented shell route. Once its window is ready, later

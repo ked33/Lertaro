@@ -183,7 +183,7 @@ public static class QuickNavigationMenu
                 if (item.IsSeparator) { contextMenu.Items.Add(CreateSeparator()); continue; }
                 var row = item.LoadDeferredItem != null && string.IsNullOrEmpty(item.Text)
                     ? new MenuItem { Visibility = Visibility.Collapsed, IsEnabled = false, Focusable = false }
-                    : CreateMenuItem(item, dummyResult, provider, contextMenu, trigger, enableRightClick: false);
+                    : CreateMenuItem(item, dummyResult, provider, contextMenu, trigger, enableRightClick: true);
                 var separator = item.IsPinnedToTop ? CreateSeparator() : null;
                 if (separator != null)
                 {
@@ -193,7 +193,7 @@ public static class QuickNavigationMenu
                 else contextMenu.Items.Add(row);
                 if (item.LoadDeferredItem != null)
                     QuickNavigationDeferredItems.Attach(contextMenu, row, item,
-                        resolved => CreateMenuItem(resolved, dummyResult, provider, contextMenu, trigger, enableRightClick: false),
+                        resolved => CreateMenuItem(resolved, dummyResult, provider, contextMenu, trigger, enableRightClick: true),
                         () => generation == _sessionGeneration, separator);
             }
         }

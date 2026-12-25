@@ -22,13 +22,15 @@ public readonly record struct QuickNavTriggerContext(IntPtr DialogHwnd, IntPtr A
 
 public static class QuickNavigationNavigator
 {
-    // Only the middle-click gate supplies a tab adapter. Resolve while the menu is open, then
-    // dispatch once after it closes. A late reply must never launch a second copy in Explorer.
+    // Resolve while the menu is open, then dispatch once after it closes. A late reply must never launch
+    // a second copy in the captured host. Third-party managers use their tab adapter, while Windows
+    // Explorer uses the App-owned tab locator for an explicit right-click new-tab request.
     internal static Action? GetTabAction(QuickNavTriggerContext trigger, DynamicMenuItem item,
         string? path, bool canNavigate, bool newTab)
     {
-        if (trigger.TabAdapter is not { } adapter || trigger.ActiveHwnd == IntPtr.Zero
+        if (trigger.ActiveHwnd == IntPtr.Zero
             || trigger.DialogHwnd != IntPtr.Zero || trigger.IsDesktop || !canNavigate
+            || !item.HasSubMenu
             || !item.IsActionable || item.IsDisabled || item.OnExecute != null
             || string.IsNullOrEmpty(path) || Helpers.FavoriteUrlHelper.IsWebUrl(path))
             return null;
@@ -36,17 +38,23 @@ public static class QuickNavigationNavigator
         var target = ResolveNavigationPath(path);
         if (!Path.IsPathFullyQualified(target) || UserPathResolver.IsVirtualPath(target)) return null;
 
-        var isDirectory = item.HasSubMenu;
-        return () =>
+        if (trigger.TabAdapter is { } adapter)
         {
-            try
+            var isDirectory = item.HasSubMenu;
+            return () =>
             {
-                if (!PluginPerformanceMonitor.Measure(adapter,
-                    () => adapter.OpenQuickNavItem(trigger.ActiveHwnd, target, isDirectory, newTab)))
-                    Logger.Log("[QuickNavigation] The host did not confirm tab navigation.", LogLevel.Warn);
-            }
-            catch (Exception ex) { Logger.Log($"[QuickNavigation] Tab navigation failed: {ex.Message}", LogLevel.Warn); }
-        };
+                try
+                {
+                    if (!PluginPerformanceMonitor.Measure(adapter,
+                        () => adapter.OpenQuickNavItem(trigger.ActiveHwnd, target, isDirectory, newTab)))
+                        Logger.Log("[QuickNavigation] The host did not confirm tab navigation.", LogLevel.Warn);
+                }
+                catch (Exception ex) { Logger.Log($"[QuickNavigation] Tab navigation failed: {ex.Message}", LogLevel.Warn); }
+            };
+        }
+
+        if (!newTab || !ExplorerShellWindowsHelper.TargetsWindowsExplorer(trigger.ActiveHwnd)) return null;
+        return () => FileExecutor.OpenFolderInNewExplorerTab(target, trigger.ActiveHwnd);
     }
 
     // isDir: already known by the caller (e.g. QuickNavigationMenu's item.HasSubMenu) -- see
