@@ -25,7 +25,7 @@ public sealed class AppCrashJournalTests
     public void FindHookExit_RequiresBothPidAndExactCreationTime()
     {
         const string start = "2026-01-01T00:00:00.0000001Z";
-        const string details = " exitCode=0x00000001 exitUtc=2026-01-01T00:00:05.0000000Z";
+        const string details = " exitCode=0x00000001 exitUtc=2026-01-01T00:00:05.0000001Z";
         var time = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks(1);
         var run = AppCrashJournal.FormatMarker($"status=running\npid=42\nstartedUtc={start}\n");
         string[] lines =
