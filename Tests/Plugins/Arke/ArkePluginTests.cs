@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Windows.Automation;
+using Lertaro.Plugins.Arke.Automation;
 
 namespace Lertaro.Plugins.Arke.Tests;
 
