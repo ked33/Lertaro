@@ -52,7 +52,7 @@ public sealed class QuickNavMiddleClickActivationTests
     }
 
     [TestMethod]
-    public void OnlyAnExplorerFileListIsWorthWaitingFor()
+    public void ExplorerWaitsOnlyForFileListClasses()
     {
         Assert.IsTrue(QuickNavMiddleClickActivation.ShouldWait(
             new(Explorer, "explorer", "DirectUIHWND")));
@@ -62,6 +62,21 @@ public sealed class QuickNavMiddleClickActivationTests
             new(Console, "cmd", "ConsoleWindowClass")));
         Assert.IsFalse(QuickNavMiddleClickActivation.ShouldWait(
             new(Explorer, "explorer", "CabinetWClass")));
+    }
+
+    [TestMethod]
+    public void AnInactiveArkeFileListCanActivateWithoutTakingFocusBackFromAnotherWindow()
+    {
+        var arke = new IntPtr(0x44);
+        var click = new QuickNavMiddleClickActivation.ClickTarget(arke, "ARKE", "ArkeWindow");
+        Assert.IsTrue(QuickNavMiddleClickActivation.ShouldActivate(click, "ArkeWindow", true, Console, Console));
+        Assert.IsFalse(QuickNavMiddleClickActivation.ShouldActivate(click, "ArkeWindow", false, Console, Console));
+        Assert.IsFalse(QuickNavMiddleClickActivation.ShouldActivate(click, "ArkeWindow", true, Console, Explorer));
+        Assert.IsFalse(QuickNavMiddleClickActivation.ShouldWait(click with { ProcessName = "other" }));
+        Assert.IsFalse(QuickNavMiddleClickActivation.ShouldWait(click with { ClassName = "ArkeWindow.Popup" }));
+        var result = QuickNavMiddleClickActivation.Resolve(Host(Console, @"C:\previous"), click,
+            () => Host(arke, @"C:\clicked"), _ => Assert.Fail("already activated"));
+        Assert.AreEqual(arke, result?.Hwnd);
     }
 
     [TestMethod]

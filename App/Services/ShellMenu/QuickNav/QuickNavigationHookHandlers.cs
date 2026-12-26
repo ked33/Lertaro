@@ -108,15 +108,23 @@ internal static class QuickNavigationHookHandlers
             root,
             AppNativeHelper.GetProcessNameOfWindow(root),
             AppNativeHelper.GetClassNameOfWindow(under));
+        if (click.IsArke)
+        {
+            // The hook consumes the press that would normally activate an inactive Arke window.
+            // Its sidebar and tabs share the same HWND, so verify the point before taking focus.
+            if (root == before.Hwnd && root == foregroundAtPress) return before;
+            if (!QuickNavigationTriggerGate.CanShow(root, click.ProcessName, click.ClassName, false,
+                x, y, MouseTriggerType.MiddleClick, out _)) return null;
+        }
         // The hook grants foreground permission for this gesture. Do not steal focus if another
         // window became active while the click was queued; a zero foreground is a shell transition.
         if (QuickNavMiddleClickActivation.ShouldWait(click)
             && generation == Volatile.Read(ref _triggerGeneration)
             && QuickNavMiddleClickActivation.ShouldActivate(click, AppNativeHelper.GetClassNameOfWindow(root),
-                Core.Hook.InlineSearch.ExplorerBackgroundHitTest.IsFolderView(under), foregroundAtPress,
+                click.IsArke || Core.Hook.InlineSearch.ExplorerBackgroundHitTest.IsFolderView(under), foregroundAtPress,
                 ExplorerNativeHooks.GetForegroundWindow())
             && !ExplorerNativeHooks.SetForegroundWindow(root))
-            Logger.Log("[QuickNavigation] The clicked Explorer window could not be activated.", LogLevel.Debug);
+            Logger.Log("[QuickNavigation] The clicked file manager could not be activated.", LogLevel.Debug);
         return QuickNavMiddleClickActivation.Resolve(before, click, ReadHost, Thread.Sleep);
     }
 

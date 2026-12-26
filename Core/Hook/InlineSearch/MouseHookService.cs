@@ -1,4 +1,7 @@
 using System.Runtime.InteropServices;
+using System.Text;
+using Lertaro.PluginSdk.Abstractions.Plugins.WindowAdapters;
+using Lertaro.PluginSdk.Registries;
 
 namespace Lertaro.Core.Hook.InlineSearch;
 
@@ -40,6 +43,7 @@ public class MouseHookService : IDisposable
     private const int WM_LBUTTONDOWN = 0x0201;
     private const int WM_RBUTTONDOWN = 0x0204;
     private const int WM_MBUTTONDOWN = 0x0207;
+    private const int WM_MBUTTONUP = 0x0208;
 
     private const int SM_CXDOUBLECLK = 36;
     private const int SM_CYDOUBLECLK = 37;
@@ -57,11 +61,14 @@ public class MouseHookService : IDisposable
     private LowLevelMouseProc? _proc;
 
     private readonly QuickNavDoubleClick _doubleClick = new(ExplorerBackgroundHitTest.Begin);
+    private bool _consumeMiddleUp;
     internal Func<bool> DoubleClickEnabled { get; init; } = () => true;
+    internal Func<bool> MiddleClickEnabled { get; init; } = () => false;
+    internal Func<bool> SuppressQuickNavTrigger { get; init; } = () => false;
 
     public event Action<int, int>? OnMouseClick;
     public event Action<int, int, IntPtr>? OnMouseDoubleClick;
-    public event Action<int, int>? OnMouseMiddleClick;
+    public event Action<int, int, IntPtr>? OnMouseMiddleClick;
     // Separate from OnMouseClick (which also fires for this same button, for the existing
     // click-outside-closes-menu wiring) -- carries the raw hook timestamp so KeyboardHookService can
     // measure real elapsed time against a keystroke's own timestamp, not our processing latency.
@@ -84,6 +91,7 @@ public class MouseHookService : IDisposable
     public void Stop()
     {
         _doubleClick.Clear();
+        _consumeMiddleUp = false;
         if (_hookId != IntPtr.Zero)
         {
             UnhookWindowsHookEx(_hookId);
@@ -108,7 +116,7 @@ public class MouseHookService : IDisposable
                     {
                         var view = WindowFromPoint(hookStruct.pt);
                         if (_doubleClick.Press(view, hookStruct.pt.x, hookStruct.pt.y, hookStruct.time, GetDoubleClickTime(),
-                            GetSystemMetrics(SM_CXDOUBLECLK), GetSystemMetrics(SM_CYDOUBLECLK)))
+                            GetSystemMetrics(SM_CXDOUBLECLK), GetSystemMetrics(SM_CYDOUBLECLK)) && !SuppressQuickNavTrigger())
                             OnMouseDoubleClick?.Invoke(hookStruct.pt.x, hookStruct.pt.y, view);
                     }
                     else _doubleClick.Clear();
@@ -116,10 +124,12 @@ public class MouseHookService : IDisposable
                 }
                 else if (wParam == (IntPtr)WM_MBUTTONDOWN)
                 {
-                    _doubleClick.Clear();
                     var hookStruct = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
-                    OnMouseMiddleClick?.Invoke(hookStruct.pt.x, hookStruct.pt.y);
+                    // A popup can close and return foreground while UIA is resolving the point.
+                    var foreground = KeyboardNativeMethods.GetForegroundWindow();
+                    if (MiddleDown(hookStruct.pt.x, hookStruct.pt.y, foreground, IsArkeListPoint)) return 1;
                 }
+                else if (wParam == (IntPtr)WM_MBUTTONUP && MiddleUp()) return 1;
                 else if (wParam == (IntPtr)WM_RBUTTONDOWN)
                 {
                     _doubleClick.Clear();
@@ -135,6 +145,58 @@ public class MouseHookService : IDisposable
         }
 
         return CallNextHookEx(_hookId, nCode, wParam, lParam);
+    }
+
+    internal bool MiddleDown(int x, int y, nint foreground, Func<int, int, bool> isArkeListPoint)
+    {
+        _doubleClick.Clear();
+        _consumeMiddleUp = false;
+        if (SuppressQuickNavTrigger() || OnMouseMiddleClick is not { } notify) return false;
+
+        // Arke opens a tab on DOWN. Decide before the popup can cover the hit point, but still
+        // notify the App so it can open or dismiss Quick Navigation as usual. Recheck the link
+        // after the cross-process read in case the App disconnected while it was in progress.
+        var consume = MiddleClickEnabled() && isArkeListPoint(x, y) && MiddleClickEnabled();
+        notify(x, y, foreground);
+        _consumeMiddleUp = consume;
+        return consume;
+    }
+
+    internal bool MiddleUp()
+    {
+        var consume = _consumeMiddleUp;
+        _consumeMiddleUp = false;
+        return consume;
+    }
+
+    private static bool IsArkeListPoint(int x, int y)
+    {
+        var point = new POINT { x = x, y = y };
+        var view = WindowFromPoint(point);
+        if (view == 0) return false;
+        var name = new StringBuilder(64);
+        ExplorerNativeHooks.GetClassName(view, name, name.Capacity);
+        var className = name.ToString();
+        if (!className.Equals("ArkeWindow", StringComparison.OrdinalIgnoreCase)) return false;
+
+        // A stalled UIA provider must not cost the desktop its low-level hooks. Use the tracker's
+        // prestarted workers and leave the click with Arke if the adapter cannot confirm the hit.
+        ExplorerNativeHooks.GetWindowThreadProcessId(view, out var pid);
+        return ExplorerStaInvoker.RunOnStaWithTimeout(() => AcceptsArkeClick(
+            InlineSearchAdapterRegistry.GetAdapters(), view, className, ProcessNameResolver.GetNameWithoutExtension(pid), x, y),
+            false, TimeSpan.FromMilliseconds(50)) && WindowFromPoint(point) == view;
+    }
+
+    internal static bool AcceptsArkeClick(IEnumerable<IInlineSearchAdapter> adapters, nint view,
+        string className, string processName, int x, int y)
+    {
+        if (!processName.Equals("arke", StringComparison.OrdinalIgnoreCase)) return false;
+        foreach (var adapter in adapters)
+        {
+            if (adapter.IsFileExplorer && adapter.CanRecognizeHost(view, className, processName))
+                return adapter.CanShowQuickNav(view, className, x, y);
+        }
+        return false;
     }
 
     internal static bool IsTapCancellingMessage(int message) => message is >= 0x0201 and <= 0x020E;

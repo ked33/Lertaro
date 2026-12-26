@@ -1,6 +1,6 @@
 namespace Lertaro.App.Services.ShellMenu.QuickNav;
 
-// Explorer does not always activate on a middle click. Activate only the clicked file-list host while
+// Explorer may not activate on middle click, and the hook consumes Arke's press. Activate the host if
 // the original foreground is still current, then wait for the tracker to publish that host's folder.
 // Both activation and waiting stay off the hook callback, which must remain non-blocking.
 internal static class QuickNavMiddleClickActivation
@@ -11,7 +11,11 @@ internal static class QuickNavMiddleClickActivation
     internal const int WaitMs = 400;
     internal const int PollMs = 15;
 
-    internal readonly record struct ClickTarget(IntPtr Root, string ProcessName, string ClassName);
+    internal readonly record struct ClickTarget(IntPtr Root, string ProcessName, string ClassName)
+    {
+        internal bool IsArke => ProcessName.Equals("arke", StringComparison.OrdinalIgnoreCase)
+            && ClassName.Equals("ArkeWindow", StringComparison.OrdinalIgnoreCase);
+    }
 
     internal readonly record struct Host(IntPtr Hwnd, string Process, string ClassName, bool IsDesktop, string? Path);
 
@@ -28,12 +32,10 @@ internal static class QuickNavMiddleClickActivation
         return ClickAction.Trigger;
     }
 
-    // Only an Explorer file list is worth waiting on. Anything else keeps today's answer immediately,
-    // so another program's middle click is never delayed.
     internal static bool ShouldWait(ClickTarget click) =>
         click.Root != IntPtr.Zero
-        && click.ProcessName.Equals("explorer", StringComparison.OrdinalIgnoreCase)
-        && IsFileListClass(click.ClassName);
+        && (click.IsArke || click.ProcessName.Equals("explorer", StringComparison.OrdinalIgnoreCase)
+            && IsFileListClass(click.ClassName));
 
     internal static bool IsFileListClass(string className) =>
         className.Equals("DirectUIHWND", StringComparison.OrdinalIgnoreCase)
@@ -41,10 +43,11 @@ internal static class QuickNavMiddleClickActivation
 
     internal static bool ShouldActivate(ClickTarget click, string rootClass, bool isFolderView,
         IntPtr foregroundAtPress, IntPtr foregroundNow) =>
-        ShouldWait(click) && rootClass.Equals("CabinetWClass", StringComparison.OrdinalIgnoreCase) && isFolderView
+        ShouldWait(click) && isFolderView
+        && rootClass.Equals(click.IsArke ? "ArkeWindow" : "CabinetWClass", StringComparison.OrdinalIgnoreCase)
         && foregroundNow != click.Root && (foregroundNow == foregroundAtPress || foregroundNow == IntPtr.Zero);
 
-    // Null when the clicked Explorer never became the tracked window: the menu stays closed.
+    // Null when the clicked host never became the tracked window: the menu stays closed.
     internal static Host? Resolve(Host before, ClickTarget click, Func<Host> read, Action<int> wait, int waitMs = WaitMs, int pollMs = PollMs)
     {
         if (!ShouldWait(click) || (before.Hwnd == click.Root && !string.IsNullOrEmpty(before.Path)))

@@ -60,6 +60,7 @@ public sealed class HookProcess : IDisposable
     // hook still installed.
     private volatile bool _stopRequested;
     private volatile uint _appProcessId;
+    private volatile bool _appConnected;
     private int _watchedAppPid;
     private bool _isHotkeysDisabledTemporarily;
     // Written by the keyboard hook thread, read by the tracker thread; the window message between them is the
@@ -273,6 +274,7 @@ public sealed class HookProcess : IDisposable
         // that lost snapshot was the App's only chance to learn the true initial state otherwise.
         _ipcServer.OnConnected += () =>
         {
+            _appConnected = true;
             _explorerTracker?.PublishCurrentState();
             // Off the accept loop, via the same path the command handler uses. OnConnected is raised
             // before the writer pump and the command reader exist, and building this snapshot queries
@@ -283,6 +285,7 @@ public sealed class HookProcess : IDisposable
         };
         _ipcServer.OnDisconnected += () =>
         {
+            _appConnected = false;
             // Whatever the window state was, the window it described is no longer answering: these flags
             // are what the hook uses to decide which keystrokes to swallow, and only the App clears them.
             // A crash with the inline window open used to leave the hook suppressing Escape and the arrows
@@ -464,23 +467,25 @@ public sealed class HookProcess : IDisposable
             _keyboardHook.OnCtrlNumberPressed += num => _ipcServer.SendMessage(new IpcMessage { Id = IpcMessageId.KeyCtrlNumber, IntVal = num });
             _keyboardHook.Start();
 
-            _mouseHook = new MouseHookService { DoubleClickEnabled = () => _keyboardHook?._settings.Hotkeys.QuickNavTriggerOnDoubleClick == true };
+            _mouseHook = new MouseHookService
+            {
+                DoubleClickEnabled = () => _keyboardHook?._settings.Hotkeys.QuickNavTriggerOnDoubleClick == true,
+                MiddleClickEnabled = () => _appConnected && _appProcessId != 0
+                    && _keyboardHook?._settings.Hotkeys.QuickNavTriggerOnMiddleClick == true,
+                SuppressQuickNavTrigger = ShouldSuppressQuickNavTrigger
+            };
             _mouseHook.OnRightButtonDown += time => _keyboardHook.NotifyRightButtonDown(time);
             _mouseHook.OnMouseButtonOrWheel += () => _keyboardHook.NotifyMouseButtonOrWheel();
             _mouseHook.OnMouseClick += (x, y) => _ipcServer.SendMessage(new IpcMessage { Id = IpcMessageId.MouseClick, MouseX = x, MouseY = y });
             _mouseHook.OnMouseDoubleClick += (x, y, view) =>
             {
-                if (ShouldSuppressQuickNavTrigger()) return;
                 Logger.Log($"[HookProcess] OnMouseDoubleClick at ({x}, {y}). ActiveHwnd={_explorerTracker?.ActiveHwnd}, IsExplorerOrDesktopActive={_explorerTracker?.IsExplorerOrDesktopActive}", LogLevel.Debug);
                 RequestMenuTriggerPathRead();
                 _ipcServer.SendMessage(new IpcMessage { Id = IpcMessageId.MouseDoubleClick, MouseX = x, MouseY = y, Hwnd = view });
             };
-            _mouseHook.OnMouseMiddleClick += (x, y) =>
+            _mouseHook.OnMouseMiddleClick += (x, y, foreground) =>
             {
-                // WPF can dismiss the popup and hand foreground back before the App reads this click.
-                var foreground = KeyboardNativeMethods.GetForegroundWindow();
-                if (ShouldSuppressQuickNavTrigger()) return;
-                // The App resolves the clicked Explorer off this callback. Let it activate that host
+                // The App resolves the clicked file manager off this callback. Let it activate that host
                 // even when this gesture began over an inactive window, without synthesizing Alt.
                 if (_keyboardHook?._settings.Hotkeys.QuickNavTriggerOnMiddleClick == true && _appProcessId != 0)
                     AllowSetForegroundWindow((int)_appProcessId);
