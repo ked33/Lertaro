@@ -14,8 +14,9 @@ public static class AppCrashHandler
     public static void LogException(string source, Exception? ex, bool showDialog = true)
     {
         var details = ex != null ? ex.ToString() : "Null exception object";
+        // Log already auto-flushes. A call to the newer Logger.Flush here can prevent the
+        // JIT from entering this handler at all during a partial portable update.
         Logger.Log($"CRITICAL CRASH ({source}):\n{details}", LogLevel.Error);
-        Logger.Flush();
         if (!showDialog)
             return;
 

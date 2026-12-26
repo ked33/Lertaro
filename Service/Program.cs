@@ -19,7 +19,8 @@ static class Program
         var isHook = args.Length > 0 && args[0].Equals("--hook", StringComparison.OrdinalIgnoreCase);
         if (isHook)
         {
-            Logger.Initialize("hook.log", Logger.UserDataDir, overwrite: true);
+            // The previous hook may be the only witness to an abrupt App exit.
+            Logger.Initialize("hook.log", Logger.UserDataDir, overwrite: false);
             Logger.Log("=========================================");
             Logger.Log($"Hook starting with arguments: {string.Join(" ", args)}");
         }

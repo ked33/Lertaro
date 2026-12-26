@@ -59,7 +59,7 @@ public sealed class HookProcess : IDisposable
     // thread id existed was a no-op -- leaving the main loop blocked in GetMessage forever with every
     // hook still installed.
     private volatile bool _stopRequested;
-    private uint _appProcessId;
+    private volatile uint _appProcessId;
     private int _watchedAppPid;
     private bool _isHotkeysDisabledTemporarily;
     // Written by the keyboard hook thread, read by the tracker thread; the window message between them is the
@@ -202,29 +202,51 @@ public sealed class HookProcess : IDisposable
         _ = Task.Run(async () =>
         {
             var gone = true;
+            DateTime? startedUtc = null, exitedUtc = null;
+            int? exitCode = null;
             try
             {
                 using var app = System.Diagnostics.Process.GetProcessById((int)pid);
                 await app.WaitForExitAsync().ConfigureAwait(false);
+
+                // Use the process we waited on. Reopening by PID can identify a different
+                // process, and the wait continuation may run well after the actual exit.
+                try
+                {
+                    exitCode = app.ExitCode;
+                    exitedUtc = app.ExitTime.ToUniversalTime();
+                    startedUtc = app.StartTime.ToUniversalTime();
+                }
+                catch (Exception ex)
+                {
+                    // Missing exit metadata must never leave global hooks installed.
+                    Logger.Log($"[HookProcess] Could not read all exit details for pid {pid}: {ex.Message}", LogLevel.Warn);
+                }
             }
             catch (ArgumentException)
             {
-                // The pid is already gone by the time the watch starts -- the same answer as exiting.
+                // Already gone before the wait started. Do not invent an exit code or timestamp.
             }
             catch (Exception ex)
             {
-                // Cannot tell whether the App is alive: leave the hook running, which is what happened
-                // unconditionally before, rather than stopping a working hook on a lookup fault.
                 Logger.Log($"[HookProcess] App liveness watch on pid {pid} failed: {ex.Message}", LogLevel.Warn);
                 gone = false;
             }
 
-            if (!ShouldSelfStop(pid, _appProcessId, gone))
+            if (!ShouldSelfStop(pid, _appProcessId, gone) || _stopRequested)
                 return;
 
-            Logger.Log($"[HookProcess] App pid {pid} is gone; stopping the hook instead of outliving it.", LogLevel.Info);
-            Stop();
+            Logger.Log(FormatAppExit(pid, startedUtc, exitCode, exitedUtc), LogLevel.Error);
+            // The App can reconnect under a new PID while the logger is writing.
+            if (pid == _appProcessId) Stop();
         });
+    }
+
+    internal static string FormatAppExit(uint pid, DateTime? startedUtc, int? exitCode, DateTime? exitedUtc)
+    {
+        var code = exitCode is int value ? $"0x{value:X8}" : "unknown";
+        return $"[AppExit] pid={pid} startedUtc={startedUtc?.ToString("O") ?? "unknown"} "
+            + $"exitCode={code} exitUtc={exitedUtc?.ToString("O") ?? "unknown"}";
     }
 
     internal bool IsHotkeysDisabledTemporarily

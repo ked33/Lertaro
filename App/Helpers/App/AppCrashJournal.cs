@@ -1,4 +1,4 @@
-using System.Globalization;
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using Lertaro.Core;
@@ -53,8 +53,8 @@ internal sealed class AppCrashJournal : IDisposable
 
             if (IsUncleanMarker(previous))
             {
-                Logger.Log($"[CrashRecovery] Previous run did not exit cleanly. {FormatMarker(previous)}", LogLevel.Error);
-                Logger.Flush();
+                var run = FormatMarker(previous);
+                Logger.Log($"[CrashRecovery] Previous run did not exit cleanly. {run}{ReadHookExit(logDirectory, run)}", LogLevel.Error);
             }
 
             AppDomain.CurrentDomain.ProcessExit += journal.OnProcessExit;
@@ -76,6 +76,39 @@ internal sealed class AppCrashJournal : IDisposable
     {
         if (string.IsNullOrWhiteSpace(marker)) return "run marker was present";
         return marker.Replace('\r', ' ').Replace('\n', ' ').Trim();
+    }
+
+    private static string ReadHookExit(string logDirectory, string run)
+    {
+        try
+        {
+            // Only read the bounded hook log after an interrupted run, before starting a new hook.
+            var path = Path.Combine(logDirectory, "hook.log");
+            if (File.Exists(path))
+                return FindHookExit(run, Logger.ReadLogLines(path));
+        }
+        catch (Exception ex)
+        {
+            Logger.Log($"[CrashRecovery] Could not read hook exit details: {ex.Message}", LogLevel.Warn);
+        }
+        return string.Empty;
+    }
+
+    internal static string FindHookExit(string run, IReadOnlyList<string> lines)
+    {
+        // Both processes read the same OS creation time. A PID alone can match an older run.
+        const string prefix = "status=running ";
+        if (!run.StartsWith(prefix + "pid=", StringComparison.Ordinal) ||
+            !run.Contains(" startedUtc=", StringComparison.Ordinal)) return string.Empty;
+
+        var key = $"[AppExit] {run[prefix.Length..]}";
+        var match = key + " exitCode=";
+        for (var i = lines.Count - 1; i >= 0; i--)
+        {
+            var index = lines[i].IndexOf(match, StringComparison.Ordinal);
+            if (index >= 0) return lines[i][(index + key.Length)..];
+        }
+        return string.Empty;
     }
 
     public void MarkCleanExit()
@@ -118,14 +151,14 @@ internal sealed class AppCrashJournal : IDisposable
         {
             if (_clean) return;
             Logger.Log("[CrashRecovery] ProcessExit occurred before a clean application shutdown.", LogLevel.Error);
-            Logger.Flush();
         }
     }
 
     private void WriteMarker(string status)
     {
         var marker = _marker ?? throw new ObjectDisposedException(nameof(AppCrashJournal));
-        var content = $"status={status}\npid={Environment.ProcessId.ToString(CultureInfo.InvariantCulture)}\nutc={DateTimeOffset.UtcNow:O}\n";
+        using var process = Process.GetCurrentProcess();
+        var content = $"status={status}\npid={process.Id}\nstartedUtc={process.StartTime.ToUniversalTime():O}\n";
         var bytes = Encoding.UTF8.GetBytes(content);
         marker.Position = 0;
         marker.SetLength(0);
