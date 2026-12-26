@@ -16,6 +16,22 @@ public sealed class ShellIconHelperTests
     public void Cleanup() => ShellIconHelper.ClearCache();
 
     [StaTestMethod]
+    public void GetCachedPathIcon_ColdLookupDoesNotFetchAndPlaceholderStillRequestsLoad()
+    {
+        var path = Environment.SystemDirectory;
+        Assert.IsNull(ShellIconHelper.GetCachedPathIcon(path, true, out var needsLoad));
+        Assert.IsTrue(needsLoad);
+        var placeholder = ShellIconHelper.GetIconForPath("dummy_folder", true);
+        Assert.IsNotNull(placeholder);
+        Assert.AreSame(placeholder, ShellIconHelper.GetCachedPathIcon(path, true, out needsLoad));
+        Assert.IsTrue(needsLoad);
+        var icon = ShellIconHelper.GetIconForPath(path, true);
+        Assert.IsNotNull(icon);
+        Assert.AreSame(icon, ShellIconHelper.GetCachedPathIcon(path, true, out needsLoad));
+        Assert.IsFalse(needsLoad);
+    }
+
+    [StaTestMethod]
     public async Task GetIcon_RefreshKeepsPreviousImageUntilTheNewImageArrives()
     {
         var semaphore = (SemaphoreSlim)typeof(AppSearchResultDisplaySupport)

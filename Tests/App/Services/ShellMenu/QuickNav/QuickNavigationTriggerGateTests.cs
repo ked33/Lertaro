@@ -55,6 +55,18 @@ public sealed class QuickNavigationTriggerGateTests
         Assert.IsTrue(QuickNavigationTriggerGate.IsDesktopBackgroundClass("WorkerW", isDesktopHost: true));
     }
 
+    [TestMethod]
+    [DataRow(false, MouseTriggerType.MiddleClick, false, "explorer", false)]
+    [DataRow(true, MouseTriggerType.MiddleClick, false, "EXPLORER", true)]
+    [DataRow(true, MouseTriggerType.DoubleClick, false, "explorer", false)]
+    [DataRow(true, MouseTriggerType.MiddleClick, true, "explorer", false)]
+    [DataRow(true, MouseTriggerType.MiddleClick, false, "arke", false)]
+    public void HoverCaptureRequiresOptInAndExplorerMiddleClick(
+        bool enabled, MouseTriggerType trigger, bool desktop, string process, bool expected)
+    {
+        Assert.AreEqual(expected, QuickNavigationTriggerGate.ShouldCaptureHoveredFolder(enabled, trigger, desktop, process));
+    }
+
     [StaTestMethod]
     public void ClassicExplorerFileAndDesktopIconHaveDifferentMiddleClickBehavior()
     {

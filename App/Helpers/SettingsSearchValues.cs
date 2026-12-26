@@ -96,6 +96,7 @@ internal static class SettingsSearchValues
         "General_SidebarGroupOrderTitle" => OrderText(vm.SidebarGroupOrder.Items),
         "General_ColumnOrderTitle" => OrderText(vm.ColumnOrder.Items),
         "General_ActionMenuGroupOrderTitle" => OrderText(vm.ActionMenuGroupOrder.Items),
+        "General_QuickNavShowHoveredFolder" => vm.ShowHoveredFolderInQuickNav,
         "General_QuickNavListTitle" => OrderText(vm.QuickNavigationOrder.Items),
         "General_PreviewProvidersListTitle" => OrderText(vm.FilePreviewProviderOrder.Items),
         "General_ThumbnailProvidersListTitle" => OrderText(vm.ThumbnailProviderOrder.Items),

@@ -6,7 +6,6 @@ using System.Windows.Input;
 using Lertaro.PluginSdk.Abstractions;
 using Lertaro.PluginSdk.Abstractions.Plugins;
 using MenuItem = System.Windows.Controls.MenuItem;
-using ContextMenu = System.Windows.Controls.ContextMenu;
 using Application = System.Windows.Application;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 
@@ -21,17 +20,25 @@ internal static class QuickNavigationMenuKeyHandler
     private static readonly DependencyProperty ShortcutActionProperty = DependencyProperty.RegisterAttached(
         "ShortcutAction", typeof(Action), typeof(QuickNavigationMenuKeyHandler));
 
-    internal static void AttachShortcut(MenuItem menuItem, DynamicMenuItem item, Action triggerAction)
+    internal static bool AttachShortcut(MenuItem menuItem, DynamicMenuItem item, Action triggerAction)
     {
         var key = item.ShortcutHint?.ToUpperInvariant() ?? "";
-        if (!item.IsActionable || item.IsHeader || item.IsSeparator || key.Length != 1 || key[0] is < 'A' or > 'Z') return;
+        if (!item.IsActionable || item.IsHeader || item.IsSeparator || key.Length != 1 || key[0] is < 'A' or > 'Z') return false;
 
-        menuItem.Header = QuickNavigationMenuContentExtensions.CreateItemHeader($"{item.Text} ({key})");
+        QuickNavigationMenuContentExtensions.SetItemHeader(menuItem, $"{item.Text} ({key})");
         AutomationProperties.SetAcceleratorKey(menuItem, key);
         menuItem.SetValue(ShortcutActionProperty, triggerAction);
+        return true;
     }
 
-    internal static void HandleShortcutKeyDown(ContextMenu contextMenu, KeyEventArgs e)
+    internal static void ClearShortcut(MenuItem row)
+    {
+        if (row.GetValue(ShortcutActionProperty) == null) return;
+        row.ClearValue(ShortcutActionProperty);
+        row.ClearValue(AutomationProperties.AcceleratorKeyProperty);
+    }
+
+    internal static void HandleShortcutKeyDown(QuickNavigationSurface contextMenu, KeyEventArgs e)
     {
         if (e.Handled || !contextMenu.IsOpen || QuickNavigationMenu.IsShowingShellMenu) return;
         var scope = FindShortcutScope(contextMenu, Keyboard.FocusedElement);
@@ -39,7 +46,14 @@ internal static class QuickNavigationMenuKeyHandler
             e.Handled = true;
     }
 
-    internal static ItemsControl? FindShortcutScope(ContextMenu contextMenu, IInputElement? focused)
+    internal static MenuItem? BoundaryItem(ItemsControl menu, Key key)
+    {
+        var rows = menu.Items.OfType<MenuItem>().Where(row =>
+            row.IsEnabled && row.Focusable && row.Visibility == Visibility.Visible);
+        return key == Key.Up ? rows.LastOrDefault() : rows.FirstOrDefault();
+    }
+
+    internal static ItemsControl? FindShortcutScope(ItemsControl contextMenu, IInputElement? focused)
     {
         if (ReferenceEquals(focused, contextMenu)) return contextMenu;
         // A textbox, another popup, or a header button must never donate its typing to navigation.
@@ -75,14 +89,14 @@ internal static class QuickNavigationMenuKeyHandler
         KeyEventArgs e,
         MenuItem menuItem,
         DynamicMenuItem item,
-        ContextMenu contextMenu,
+        QuickNavigationSurface contextMenu,
         string? itemPath,
         bool canNavigate,
         bool enableRightClick,
         Action triggerAction)
     {
         // Submenu Popups can originate the routed event too; Handled prevents a second invocation
-        // if the root ContextMenu already processed it.
+        // if the root QuickNavigationSurface already processed it.
         HandleShortcutKeyDown(contextMenu, e);
         if (e.Handled) return;
 
@@ -102,11 +116,7 @@ internal static class QuickNavigationMenuKeyHandler
                     ContextDirectory = Directory.Exists(itemPath) ? itemPath! : (Path.GetDirectoryName(itemPath) ?? string.Empty)
                 }
             };
-            var shim = new QuickNavShimView(() =>
-            {
-                contextMenu.IsOpen = false;
-                (contextMenu.PlacementTarget as Window)?.Hide();
-            });
+            var shim = new QuickNavShimView(() => contextMenu.IsOpen = false);
             if (Helpers.HotkeyActionTrigger.TryExecute(e, hotkeySelection, shim, SearchWindowType.Main, hideOnRun: true))
             {
                 e.Handled = true;
@@ -132,12 +142,8 @@ internal static class QuickNavigationMenuKeyHandler
             }
             else if (e.Key == System.Windows.Input.Key.Right && item.HasSubMenu && item.SubMenuHandle != IntPtr.Zero)
             {
-                if (menuItem.Items.OfType<MenuItem>().All(c => !c.IsEnabled)) e.Handled = true;
-                else
-                {
-                    var firstChild = menuItem.Items.OfType<MenuItem>().FirstOrDefault(i => i.IsEnabled && i.Focusable);
-                    if (firstChild != null) { firstChild.Focus(); e.Handled = true; }
-                }
+                EnterSubmenu(menuItem);
+                e.Handled = true;
             }
         }
         else if (menuItem.IsSubmenuOpen && item.HasSubMenu && item.SubMenuHandle != IntPtr.Zero)
@@ -146,8 +152,8 @@ internal static class QuickNavigationMenuKeyHandler
             {
                 if (e.Key == System.Windows.Input.Key.Left)
                 {
-                    menuItem.IsSubmenuOpen = false;
-                    Application.Current.Dispatcher.BeginInvoke(new Action(() => menuItem.Focus()));
+                    menuItem.Focus();
+                    QuickNavigationSubmenuKeepAlive.CloseFromKeyboard(menuItem);
                     e.Handled = true;
                 }
                 else if (e.Key == System.Windows.Input.Key.Down || e.Key == System.Windows.Input.Key.Up)
@@ -169,6 +175,14 @@ internal static class QuickNavigationMenuKeyHandler
                 e.Handled = true;
             }
         }
+    }
+
+    internal static void EnterSubmenu(MenuItem parent)
+    {
+        // After Left the parent already owns focus, so GotKeyboardFocus will not
+        // open its popup again. A child in a closed popup cannot receive focus.
+        parent.IsSubmenuOpen = true;
+        BoundaryItem(parent, Key.Down)?.Focus();
     }
 
     private static bool NavigateToSibling(MenuItem currentItem, bool forward)

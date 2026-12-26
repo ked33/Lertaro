@@ -36,13 +36,16 @@ internal static class QuickNavigationHookHandlers
         _ = dispatcher.BeginInvoke(() =>
         {
             if (QuickNavigationMenu.ConsumeMiddleClick(x, y, insideApp, foregroundAtPress)) return;
-            if (generation == Volatile.Read(ref _triggerGeneration) && UserSettings.Load().Hotkeys.QuickNavTriggerOnMiddleClick)
-                QueueTrigger(dispatcher, x, y, MouseTriggerType.MiddleClick, generation, view, foregroundAtPress);
+            if (generation != Volatile.Read(ref _triggerGeneration)) return;
+            var settings = UserSettings.Load();
+            if (settings.Hotkeys.QuickNavTriggerOnMiddleClick)
+                QueueTrigger(dispatcher, x, y, MouseTriggerType.MiddleClick, generation, view, foregroundAtPress,
+                    settings.ShowHoveredFolderInQuickNav);
         });
     }
 
     private static void QueueTrigger(Dispatcher dispatcher, int x, int y, MouseTriggerType triggerType, int generation,
-        IntPtr view = default, IntPtr foregroundAtPress = default)
+        IntPtr view = default, IntPtr foregroundAtPress = default, bool showHoveredFolder = false)
     {
         var before = ReadHost();
         ShellThread.Run("QuickNavigationGate", () =>
@@ -65,8 +68,8 @@ internal static class QuickNavigationHookHandlers
             if (!QuickNavigationTriggerGate.CanShow(host.Hwnd, host.Process, host.ClassName, host.IsDesktop, x, y, triggerType, out var tabAdapter)
                 && !(triggerType == MouseTriggerType.MiddleClick && FileDialogQuickNavGate.CanShow(host.Hwnd, host.Process, host.ClassName, x, y))) return;
 
-            var capture = triggerType == MouseTriggerType.MiddleClick && !host.IsDesktop
-                && host.Process.Equals("explorer", StringComparison.OrdinalIgnoreCase)
+            var capture = QuickNavigationTriggerGate.ShouldCaptureHoveredFolder(
+                showHoveredFolder, triggerType, host.IsDesktop, host.Process)
                 ? ExplorerHoveredFolder.CaptureAsync(host.Hwnd, x, y) : null;
             _ = ShowAfterHoverCaptureAsync(dispatcher, x, y, IsCurrent, capture, fromMiddleClick, tabAdapter);
         });

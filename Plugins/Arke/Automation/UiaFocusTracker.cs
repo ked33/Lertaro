@@ -24,8 +24,12 @@ internal static class UiaFocusTracker
         _lastCheckUtc = now;
         try
         {
-            var focused = AutomationElement.FocusedElement;
-            var controlType = focused?.Current.ControlType;
+            // AccessKit is out of process. Fetch the control type with the focus snapshot
+            // instead of asking the remote element for it in a second call.
+            var request = new CacheRequest { AutomationElementMode = AutomationElementMode.None };
+            request.Add(AutomationElement.ControlTypeProperty);
+            using var scope = request.Activate();
+            var controlType = AutomationElement.FocusedElement?.Cached.ControlType;
             _lastResult = controlType == ControlType.Edit || controlType == ControlType.Document;
         }
         catch

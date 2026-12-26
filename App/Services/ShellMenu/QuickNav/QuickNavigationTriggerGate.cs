@@ -30,6 +30,10 @@ internal static class QuickNavigationTriggerGate
         return true;
     }
 
+    internal static bool ShouldCaptureHoveredFolder(bool enabled, MouseTriggerType triggerType, bool isDesktop, string processName) =>
+        enabled && triggerType == MouseTriggerType.MiddleClick && !isDesktop
+        && processName.Equals("explorer", StringComparison.OrdinalIgnoreCase);
+
     private static bool CanShowInExplorer(IntPtr activeHwnd, bool trackedDesktop, int x, int y, MouseTriggerType triggerType)
     {
         var hwndUnderCursor = PointNative.WindowFromPoint(new PointNative.POINT { x = x, y = y });

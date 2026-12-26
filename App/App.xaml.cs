@@ -313,6 +313,8 @@ public partial class App : Application
         _startupInitialized = true;
         MainWindow = new QuickSearchWindow();
         MainWindow.Show();
+        if (settings.Hotkeys.QuickNavTriggerOnMiddleClick)
+            _ = Dispatcher.InvokeAsync(QuickNavigationMenu.Prewarm, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
 
         _ = Dispatcher.BeginInvoke(new Action(() =>
         {

@@ -1,49 +1,74 @@
 using System.IO;
 using System.Windows;
-using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Threading;
 using Lertaro.PluginSdk.Abstractions;
 using Lertaro.PluginSdk.Abstractions.Plugins;
 using Lertaro.PluginSdk.Abstractions.Plugins.WindowAdapters;
 using MenuItem = System.Windows.Controls.MenuItem;
-using ContextMenu = System.Windows.Controls.ContextMenu;
 using Separator = System.Windows.Controls.Separator;
-using Application = System.Windows.Application;
 using WindowInteropHelper = System.Windows.Interop.WindowInteropHelper;
 
 using Lertaro.App.Services.Plugin;
 using Lertaro.App.Services.ShellMenu.ActionFlyout;
 using Lertaro.App.Views.QuickSearchWindow.Helpers;
-using PointNative = Lertaro.App.Views.InlineSearchWindow.Helpers.InlineSearchWindowNativeMethods;
 namespace Lertaro.App.Services.ShellMenu.QuickNav;
 
 public static class QuickNavigationMenu
 {
     public static bool IsShowingShellMenu { get; set; }
 
-    // Bumped once per Show() call so a menu's own Closed handler can tell whether a NEWER Show() has
-    // already started by the time it runs -- see that handler's own comment for the empty-submenu bug
-    // this exists to fix.
-    private static int _sessionGeneration;
-    // The most recently opened popup. A new Show() takes ownership of the shared UI session, so it
-    // closes any older popup first; otherwise two popups can remain open against one provider and
-    // their asynchronous submenu loads can race each other.
-    private static ContextMenu? _activeContextMenu;
+    private static QuickNavigationProviderSession? _session;
+    private static QuickNavigationSurface? _activeContextMenu;
+    private static QuickNavigationSurface? _spare;
+
+    // Build the parked menu without activating it or asking providers for data.
+    internal static async void Prewarm()
+    {
+        if (_session != null || _spare != null) return;
+        try
+        {
+            var menu = CreateMenu();
+            var label = PluginSdk.Services.TranslationService.Get("QuickNav_Loading");
+            // Prepare the typical first page in small idle batches. A real trigger
+            // can take the partially populated menu between any two batches.
+            var icon = Task.Run(() => ShellIcons.ShellIconHelper.GetIconForPath("dummy_folder", true));
+            const int batchSize = 4;
+            for (var batch = 0; batch < 6; batch++)
+            {
+                if (batch != 0)
+                {
+                    await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                    if (_spare != menu || _session != null || menu.Items.Count != batch * batchSize) break;
+                }
+                for (var i = 0; i < batchSize; i++)
+                {
+                    var row = new MenuItem { Icon = new System.Windows.Controls.Image() };
+                    _ = new QuickNavigationRow(row, menu, hasChildren: true);
+                    QuickNavigationMenuContentExtensions.SetItemHeader(row, label);
+                    menu.Items.Add(row);
+                }
+                if (batch == 0)
+                {
+                    MenuHelperWindow.Prewarm(menu);
+                    _spare = menu;
+                }
+            }
+            await icon;
+        }
+        catch (Exception ex)
+        {
+            Core.Logger.Log($"[QuickNavigation] Prewarm failed: {ex.Message}", Core.LogLevel.Debug);
+        }
+    }
 
     internal static bool ConsumeMiddleClick(int x, int y, bool insideApp, IntPtr foregroundAtPress)
     {
         var menu = _activeContextMenu;
         var helper = MenuHelperWindow.HandleIfCreated;
-        bool onHelper = insideApp && helper != IntPtr.Zero && menu?.IsOpen == true
-            && PointNative.WindowFromPoint(new() { x = x, y = y }) == helper;
-        var action = QuickNavMiddleClickActivation.Route(insideApp && !onHelper, menu?.IsOpen == true,
+        var action = QuickNavMiddleClickActivation.Route(insideApp, menu?.IsOpen == true,
             foregroundAtPress, helper, menu?.Tag is System.Drawing.Point origin && origin.X == x && origin.Y == y);
-        if (action == QuickNavMiddleClickActivation.ClickAction.Dismiss)
-        {
-            menu!.IsOpen = false;
-            // Closed may follow a popup animation. Give Explorer the next click immediately.
-            if (ReferenceEquals(_activeContextMenu, menu) && menu.PlacementTarget is MenuHelperWindow anchor)
-                MenuHelperWindow.Release(anchor);
-        }
+        if (action == QuickNavMiddleClickActivation.ClickAction.Dismiss) menu!.IsOpen = false;
         return action != QuickNavMiddleClickActivation.ClickAction.Trigger;
     }
 
@@ -65,17 +90,12 @@ public static class QuickNavigationMenu
             IsDesktop: tracker.IsDesktop,
             TabAdapter: tabAdapter);
 
-        var path = tracker.ActivePath;
-        var contextDirectory = path;
-        if (string.IsNullOrEmpty(path) || !Directory.Exists(path))
-            path = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-
-        ShowCore(mouseX, mouseY, trigger, path, contextDirectory, hoveredFolder, isCurrentTrigger, fromMiddleClick);
+        _ = ShowCoreAsync(mouseX, mouseY, trigger, tracker.ActivePath, hoveredFolder, isCurrentTrigger, fromMiddleClick);
     }
 
     public static void ShowFromKeyboard()
     {
-        var point = Cursor.Position;
+        var point = System.Windows.Forms.Cursor.Position;
         var tracker = InlineSearchManager.Instance.ExplorerTracker;
         if (!tracker.IsDesktop && (tracker.IsActiveWindowDialog || tracker.ActiveInlineAdapter?.IsFileExplorer == true))
         {
@@ -83,36 +103,62 @@ public static class QuickNavigationMenu
             return;
         }
 
-        ShowCore(
-            point.X,
-            point.Y,
-            new QuickNavTriggerContext(IntPtr.Zero, IntPtr.Zero, null, IsDesktop: true),
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        _ = ShowCoreAsync(point.X, point.Y, new QuickNavTriggerContext(IntPtr.Zero, IntPtr.Zero, null, IsDesktop: true),
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
     }
 
-    private static void ShowCore(int mouseX, int mouseY, QuickNavTriggerContext trigger, string path, string? contextDirectory,
+    private static async Task ShowCoreAsync(int mouseX, int mouseY, QuickNavTriggerContext trigger, string? contextDirectory,
         string? hoveredFolder = null, Func<bool>? isCurrentTrigger = null, bool fromMiddleClick = false)
     {
-        var generation = ++_sessionGeneration;
-        var previous = _activeContextMenu;
-        _activeContextMenu = null;
-        if (previous != null && previous.IsOpen) previous.IsOpen = false;
+        if (_activeContextMenu != null) _activeContextMenu.IsOpen = false;
+        if (_session != null) _ = _session.CloseAsync();
+        var session = new QuickNavigationProviderSession(PluginManager.Instance.QuickNavigationProviders.ToArray());
+        _session = session;
+        QuickNavigationSurface? menu = null;
+        bool Current() => ReferenceEquals(_session, session);
         try
         {
-            ShowMenu(mouseX, mouseY, generation, trigger, path, contextDirectory, hoveredFolder, isCurrentTrigger, fromMiddleClick);
+            // Even Directory.Exists can wait on a disconnected network drive.
+            var path = await Task.Run(() => !string.IsNullOrEmpty(contextDirectory) && Directory.Exists(contextDirectory)
+                ? contextDirectory : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+            if (!Current()) return;
+            var closed = session.Closed;
+            var result = new AppSearchResult
+            {
+                FullPath = path, Name = Path.GetFileName(path), IsDir = true, ContextDirectory = contextDirectory ?? string.Empty,
+                HoveredFolderPath = hoveredFolder, OpenedFolderPathsLoader = () => CaptureOpenedFoldersAsync(closed)
+            };
+            var groups = await session.LoadAsync(result);
+            if (!Current() || isCurrentTrigger?.Invoke() == false) return;
+            menu = _spare ?? CreateMenu();
+            _spare = null;
+            QuickNavigationRootMenu.Populate(menu, result, trigger, groups, Current);
+
+            // Validate the original host only before activating the helper. After activation
+            // the helper owns the foreground and deferred rows use session identity alone.
+            if (menu.Items.Count == 0 || !Current() || isCurrentTrigger?.Invoke() == false) return;
+            if (fromMiddleClick) menu.Tag = new System.Drawing.Point(mouseX, mouseY);
+            ShowMenu(menu, mouseX, mouseY, session);
+        }
+        catch (Exception ex)
+        {
+            Core.Logger.Log($"[QuickNavigation] Root menu failed: {ex.Message}", Core.LogLevel.Warn);
         }
         finally
         {
-            // The displaced popup's delayed Closed skips cleanup. If its replacement could
-            // not open (empty providers or a stale trigger), hand the foreground back here.
-            if (generation == _sessionGeneration && _activeContextMenu == null && previous?.PlacementTarget is MenuHelperWindow helper)
-                MenuHelperWindow.Release(helper);
+            if (Current() && _activeContextMenu == null)
+            {
+                _session = null;
+                _ = session.CloseAsync();
+                // A late host change can invalidate the trigger after rows were bound.
+                if (menu != null) MenuHelperWindow.Discard(menu);
+            }
         }
     }
 
-    private static async Task<IReadOnlyList<string>> CaptureOpenedFoldersAsync()
+    private static async Task<IReadOnlyList<string>> CaptureOpenedFoldersAsync(CancellationToken closed)
     {
+        if (closed.IsCancellationRequested) return [];
         var hookClient = App.HookClient;
         if (hookClient?.IsConnected != true)
             return PluginSdk.Services.ExplorerPathService.GetOpenedFolderPaths();
@@ -122,150 +168,82 @@ public static class QuickNavigationMenu
         try
         {
             hookClient.SendMessage(new Core.Wire.IpcMessage { Id = Core.Wire.IpcMessageId.RequestOpenedFolders });
-            return await completion.Task.WaitAsync(TimeSpan.FromMilliseconds(2100)).ConfigureAwait(false);
+            return await completion.Task.WaitAsync(TimeSpan.FromMilliseconds(2100), closed).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (closed.IsCancellationRequested) { return []; }
         catch (TimeoutException) { }
         finally { hookClient.OnOpenedFoldersCaptured -= handler; }
         return PluginSdk.Services.ExplorerPathService.GetOpenedFolderPaths();
     }
 
-    private static void ShowMenu(int mouseX, int mouseY, int generation, QuickNavTriggerContext trigger, string path, string? contextDirectory,
-        string? hoveredFolder, Func<bool>? isCurrentTrigger, bool fromMiddleClick)
+    private static QuickNavigationSurface CreateMenu()
     {
-        if (generation != _sessionGeneration || isCurrentTrigger?.Invoke() == false) return;
-        // Hover identity is already resolved; all directory contents load only on submenu expansion.
-        var dummyResult = new AppSearchResult
+        var menu = new QuickNavigationSurface();
+        menu.PreviewMouseDown += (_, e) =>
         {
-            FullPath = path, Name = Path.GetFileName(path), IsDir = true, ContextDirectory = contextDirectory ?? string.Empty,
-            HoveredFolderPath = hoveredFolder, OpenedFolderPathsLoader = CaptureOpenedFoldersAsync
+            if (e.ChangedButton != System.Windows.Input.MouseButton.Middle || !menu.IsOpen
+                || menu.Tag is not System.Drawing.Point origin || !ReferenceEquals(_activeContextMenu, menu)) return;
+            // Near a screen edge the opening point may land on a real folder row.
+            var point = menu.PointToScreen(e.GetPosition(menu));
+            if (Math.Round(point.X) == origin.X && Math.Round(point.Y) == origin.Y) e.Handled = true;
         };
-        var contextMenu = new ContextMenu();
-        if (fromMiddleClick)
+        menu.PreviewKeyDown += (_, e) =>
         {
-            contextMenu.Tag = new System.Drawing.Point(mouseX, mouseY);
-            contextMenu.PreviewMouseDown += (_, e) =>
-            {
-                if (e.ChangedButton != System.Windows.Input.MouseButton.Middle || !contextMenu.IsOpen
-                    || !ReferenceEquals(_activeContextMenu, contextMenu)) return;
-                // Near a monitor edge WPF may place a real folder row under the opening point.
-                // The hook owns dismissal; prevent the same press from arming the folder row.
-                var point = contextMenu.PointToScreen(e.GetPosition(contextMenu));
-                if (Math.Round(point.X) != mouseX || Math.Round(point.Y) != mouseY) return;
-                e.Handled = true;
-            };
-        }
-        contextMenu.PreviewKeyDown += (_, e) => QuickNavigationMenuKeyHandler.HandleShortcutKeyDown(contextMenu, e);
-        contextMenu.PreviewKeyDown += (s, e) => { if (e.Key == System.Windows.Input.Key.Escape) { contextMenu.IsOpen = false; e.Handled = true; } };
+            if (IsShowingShellMenu) return;
+            QuickNavigationMenuKeyHandler.HandleShortcutKeyDown(menu, e);
+            if (e.Key == Key.Escape) { menu.IsOpen = false; e.Handled = true; }
+            else if (!e.Handled && menu.IsKeyboardFocused && e.Key is Key.Down or Key.Up)
+                e.Handled = QuickNavigationMenuKeyHandler.BoundaryItem(menu, e.Key)?.Focus() == true;
+        };
+        return menu;
+    }
 
-        // Do not ClearSession here: an older popup may still have a background submenu fetch in
-        // flight. Provider handles are monotonically allocated and every live popup closes through the
-        // generation-guarded Closed handler below, so sharing the map until then is safe; clearing it
-        // here can corrupt the newer menu while that stale fetch is still allocating handles.
-        foreach (var provider in PluginManager.Instance.QuickNavigationProviders)
-        {
-            if (!PluginPerformanceMonitor.Measure(provider, () => provider.CanProvide(dummyResult))) continue;
-            var providerItems = PluginPerformanceMonitor.Measure(provider,
-                () => provider.GetMenuItems(dummyResult, IntPtr.Zero)?.ToList() ?? new List<DynamicMenuItem>());
-            if (providerItems.Count == 0) continue;
-
-            if (provider.ShowGroupHeader)
-            {
-                var headerAction = provider.HeaderAction;
-                contextMenu.Items.Add(CreateGroupHeader(
-                    provider.GroupName,
-                    headerAction != null ? () => headerAction(dummyResult) : null,
-                    provider.HeaderActionTooltip,
-                    contextMenu));
-            }
-
-            foreach (var item in providerItems)
-            {
-                if (item.IsSeparator) { contextMenu.Items.Add(CreateSeparator()); continue; }
-                var row = item.LoadDeferredItem != null && string.IsNullOrEmpty(item.Text)
-                    ? new MenuItem { Visibility = Visibility.Collapsed, IsEnabled = false, Focusable = false }
-                    : CreateMenuItem(item, dummyResult, provider, contextMenu, trigger, enableRightClick: true);
-                var separator = item.IsPinnedToTop ? CreateSeparator() : null;
-                if (separator != null)
-                {
-                    contextMenu.Items.Insert(0, row);
-                    contextMenu.Items.Insert(1, separator);
-                }
-                else contextMenu.Items.Add(row);
-                if (item.LoadDeferredItem != null)
-                    QuickNavigationDeferredItems.Attach(contextMenu, row, item,
-                        resolved => CreateMenuItem(resolved, dummyResult, provider, contextMenu, trigger, enableRightClick: true),
-                        () => generation == _sessionGeneration, separator);
-            }
-        }
-
-        QuickNavigationDeferredItems.UpdateSeparators(contextMenu);
-        if (contextMenu.Items.Count == 0) return;
-
-        double dpiScaleX = 1.0, dpiScaleY = 1.0;
-        var src = Application.Current.MainWindow != null ? PresentationSource.FromVisual(Application.Current.MainWindow) : null;
-        if (src?.CompositionTarget != null)
-        {
-            dpiScaleX = src.CompositionTarget.TransformFromDevice.M11;
-            dpiScaleY = src.CompositionTarget.TransformFromDevice.M22;
-        }
-
-        // Providers and the opened-folder snapshot can complete after Explorer navigated elsewhere.
-        // Validate before the helper takes foreground itself; keyboard/menu summons have no mouse gate.
-        if (generation != _sessionGeneration || isCurrentTrigger?.Invoke() == false) return;
-        var helperWin = MenuHelperWindow.Acquire(mouseX, mouseY);
-        helperWin.LostActivation = () => { if (!IsShowingShellMenu) contextMenu.IsOpen = false; };
-        helperWin.Activate();
-
-        var hwnd = new WindowInteropHelper(helperWin).Handle;
-        // Show() normally activates this window. Avoid a second, asynchronous focus grab after
-        // the popup has taken keyboard focus; keep the hook fallback only when activation failed.
-        if (hwnd != IntPtr.Zero && QuickSearchWindowNative.GetForegroundWindow() != hwnd)
-            QuickSearchWindowController.ForceForeground(hwnd, useAltTapBypass: false);
-
-        contextMenu.PlacementTarget = helperWin;
-        contextMenu.Placement = PlacementMode.AbsolutePoint;
-        contextMenu.HorizontalOffset = mouseX * dpiScaleX;
-        contextMenu.VerticalOffset = mouseY * dpiScaleY;
-
-        Action<int, int> clickOutsideHandler = (x, y) =>
+    private static void ShowMenu(QuickNavigationSurface contextMenu, int mouseX, int mouseY, QuickNavigationProviderSession session)
+    {
+        var helperWin = MenuHelperWindow.Acquire(contextMenu, mouseX, mouseY);
+        var hook = App.HookClient;
+        void Outside(int x, int y)
         {
             if (!Views.InlineSearchWindow.Helpers.InlineSearchWindowNativeMethods.IsPointInsideWindow(x, y))
-                Application.Current.Dispatcher.BeginInvoke(() => contextMenu.IsOpen = false);
-        };
+                contextMenu.Dispatcher.BeginInvoke(() =>
+                {
+                    if (ReferenceEquals(_session, session)) contextMenu.IsOpen = false;
+                });
+        }
 
-        if (App.HookClient != null)
-            App.HookClient.OnMouseClick += clickOutsideHandler;
-
-        contextMenu.Closed += (s, e) =>
+        void Closed(object? sender, RoutedEventArgs e)
         {
-            if (ReferenceEquals(_activeContextMenu, contextMenu))
-                _activeContextMenu = null;
+            contextMenu.Closed -= Closed;
+            if (hook != null) hook.OnMouseClick -= Outside;
+            if (!ReferenceEquals(_session, session)) return;
+            _activeContextMenu = null;
+            _session = null;
+            _ = session.CloseAsync();
+            // A pending right-click flyout still references its owner and selection.
+            var keep = !IsShowingShellMenu && QuickNavigationRootMenu.TryReset(contextMenu);
+            helperWin.Release(keep);
+            if (keep) _spare = contextMenu;
+            foreach (var provider in PluginManager.Instance.DynamicActionProviders)
+                PluginPerformanceMonitor.Measure(provider, provider.ClearSession);
+        }
 
-            if (App.HookClient != null)
-                App.HookClient.OnMouseClick -= clickOutsideHandler;
-            // Parked, not closed: the anchor is one window for the process (see MenuHelperWindow), and
-            // parking it is only right when no newer Show() has taken it over since this menu did -- the
-            // same guard the cleanup below needs, for the same reason.
-            if (generation == _sessionGeneration)
-                MenuHelperWindow.Release(helperWin);
-
-            // Clear shared provider sessions only if no newer Show has started. A delayed Closed event
-            // from an older menu must not delete the newer menu's handle-to-path mappings.
-            //
-            // Release menu-owned resources here. The shared icon cache is bounded and the idle
-            // trimmer handles process-wide memory maintenance between interactions.
-            if (generation == _sessionGeneration)
-            {
-                foreach (var provider in PluginManager.Instance.QuickNavigationProviders)
-                    PluginPerformanceMonitor.Measure(provider, provider.ClearSession);
-                foreach (var provider in PluginManager.Instance.DynamicActionProviders)
-                    PluginPerformanceMonitor.Measure(provider, provider.ClearSession);
-            }
-        };
-
-        contextMenu.Opened += (s, e) => contextMenu.Focus();
+        if (hook != null) hook.OnMouseClick += Outside;
+        contextMenu.Closed += Closed;
         _activeContextMenu = contextMenu;
-        contextMenu.IsOpen = true;
+        try
+        {
+            if (!helperWin.IsActive) helperWin.Activate();
+            var hwnd = new WindowInteropHelper(helperWin).Handle;
+            if (hwnd != IntPtr.Zero && QuickSearchWindowNative.GetForegroundWindow() != hwnd)
+                QuickSearchWindowController.ForceForeground(hwnd, useAltTapBypass: false);
+            contextMenu.IsOpen = true;
+        }
+        catch
+        {
+            if (contextMenu.IsOpen) contextMenu.IsOpen = false;
+            else Closed(null, new RoutedEventArgs());
+            throw;
+        }
     }
 
     // Retains the menu-item construction entry points used by QuickNavigationSubMenuLoader.
@@ -276,10 +254,10 @@ public static class QuickNavigationMenu
         return separator;
     }
 
-    internal static MenuItem CreateGroupHeader(string groupName, Action? headerAction, string? headerActionTooltip, ContextMenu contextMenu) =>
+    internal static MenuItem CreateGroupHeader(string groupName, Action? headerAction, string? headerActionTooltip, QuickNavigationSurface contextMenu) =>
         QuickNavigationMenuContentExtensions.CreateGroupHeader(groupName, headerAction, headerActionTooltip, contextMenu);
 
-    internal static MenuItem CreateMenuItem(DynamicMenuItem item, ISearchResult result, IQuickNavigationProvider provider, ContextMenu contextMenu, QuickNavTriggerContext trigger, bool enableRightClick = true) =>
+    internal static MenuItem CreateMenuItem(DynamicMenuItem item, ISearchResult result, IQuickNavigationProvider provider, QuickNavigationSurface contextMenu, QuickNavTriggerContext trigger, bool enableRightClick = true) =>
         QuickNavigationMenuContentExtensions.CreateMenuItem(item, result, provider, contextMenu, trigger, enableRightClick);
 
     public static T? FindVisualParent<T>(DependencyObject? child) where T : DependencyObject

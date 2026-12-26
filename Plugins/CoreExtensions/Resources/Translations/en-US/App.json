@@ -538,6 +538,8 @@
   "General_ActionMenuGroupOrderHint": "Reorder the sections (built-in actions, Custom Actions, and any plugin-added sections) shown in the right-click actions menu.",
   "General_QuickNavTitle": "Quick Navigation",
   "General_QuickNavHint": "Order provider groups in the Quick Navigation menu, opened by double-clicking or middle-clicking an empty area. Disabled providers are omitted.",
+  "General_QuickNavShowHoveredFolder": "Show the hovered folder on middle-click",
+  "General_QuickNavShowHoveredFolderHint": "In File Explorer, pin the folder under the pointer to the top of the menu. Identifying the folder may delay opening the menu.",
   "General_QuickNavListTitle": "Provider Order",
   "About_Title": "About",
   "About_Version": "v{0}",

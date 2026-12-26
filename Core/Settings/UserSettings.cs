@@ -178,6 +178,7 @@ public class UserSettings
     /// discovery order, appended after every listed provider -- see PluginManager.QuickNavigationProviders.
     /// </summary>
     public List<string> QuickNavigationProviderOrder { get; set; } = new();
+    public bool ShowHoveredFolderInQuickNav { get; set; }
 
     /// <summary>
     /// User-chosen display order for the full SearchWindow's sidebar filter groups (Type/Date/Size/any

@@ -61,6 +61,26 @@ public sealed class GeneralSettingsViewModelTests
     }
 
     [TestMethod]
+    public void ShowHoveredFolderInQuickNav_DefaultsToOffAndStagesChanges()
+    {
+        var settings = new UserSettings();
+        var vm = new GeneralSettingsViewModel(settings);
+        try
+        {
+            Assert.IsFalse(vm.ShowHoveredFolderInQuickNav);
+            vm.ShowHoveredFolderInQuickNav = true;
+            Assert.IsTrue(vm.ShowHoveredFolderInQuickNav);
+            Assert.IsFalse(settings.ShowHoveredFolderInQuickNav);
+        }
+        finally { vm.Cleanup(); }
+
+        settings.ShowHoveredFolderInQuickNav = true;
+        var restored = new GeneralSettingsViewModel(settings);
+        try { Assert.IsTrue(restored.ShowHoveredFolderInQuickNav); }
+        finally { restored.Cleanup(); }
+    }
+
+    [TestMethod]
     public void InlineSearchWindowWidthPercent_DefaultsToSixtyAndTakesOnlyTheBoxsRange()
     {
         var settings = new UserSettings();

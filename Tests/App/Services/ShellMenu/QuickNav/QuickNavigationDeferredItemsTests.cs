@@ -128,11 +128,14 @@ public sealed class QuickNavigationDeferredItemsTests
         }
     }
 
-    private static ContextMenu Menu() => new()
+    private static QuickNavigationSurface Menu()
     {
-        Placement = PlacementMode.AbsolutePoint, HorizontalOffset = 80, VerticalOffset = 80,
-        StaysOpen = true
-    };
+        var menu = new QuickNavigationSurface();
+        var host = new Popup { Child = menu, Placement = PlacementMode.AbsolutePoint, HorizontalOffset = 80, VerticalOffset = 80 };
+        menu.Opened += (_, _) => host.IsOpen = true;
+        menu.Closed += (_, _) => host.IsOpen = false;
+        return menu;
+    }
 
     private static void PumpUntil(Func<bool> condition)
     {

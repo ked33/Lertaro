@@ -60,6 +60,14 @@ public static class ShellIconHelper
         ext.Equals(".cpl", StringComparison.OrdinalIgnoreCase) ||
         ext.Equals(".url", StringComparison.OrdinalIgnoreCase);
 
+    // Quick Navigation must not initialize shell icons or probe thumbnail providers during layout.
+    internal static ImageSource? GetCachedPathIcon(string path, bool isDirectory, out bool needsLoad)
+    {
+        needsLoad = !_iconCache.TryGetValue(path, out var icon);
+        if (needsLoad && isDirectory) _iconCache.TryGetValue("::directory::", out icon);
+        return icon;
+    }
+
     public static ImageSource? GetIconFromCacheOnly(string path, bool isDir, out bool needsLoad)
     {
         needsLoad = false;

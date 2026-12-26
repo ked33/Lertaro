@@ -25,8 +25,8 @@ public sealed class QuickNavigationMenuShortcutTests
         var item = new MenuItem();
         QuickNavigationMenuKeyHandler.AttachShortcut(item, data, () => { });
 
-        var header = (ScrollViewer)item.Header;
-        Assert.AreEqual("D-Software (E)", ((TextBlock)header.Content).Text);
+        var header = (TextBlock)item.Header;
+        Assert.AreEqual("D-Software (E)", header.Text);
         Assert.AreEqual("D-Software", data.Text);
         Assert.AreEqual("E", AutomationProperties.GetAcceleratorKey(item));
         Assert.IsTrue(string.IsNullOrEmpty(item.InputGestureText));
@@ -99,6 +99,50 @@ public sealed class QuickNavigationMenuShortcutTests
             QuickNavigationMenuKeyHandler.AttachShortcut(item, data, () => Assert.Fail("Must not run"));
             Assert.AreEqual("Original", item.Header);
             Assert.AreEqual("", AutomationProperties.GetAcceleratorKey(item));
+        }
+    }
+
+    [StaTestMethod]
+    public void BoundaryItem_InitialArrowSkipsHeadersDisabledAndHiddenRows()
+    {
+        var menu = new QuickNavigationSurface();
+        menu.Items.Add(new MenuItem { Focusable = false });
+        menu.Items.Add(new MenuItem { IsEnabled = false });
+        Assert.IsNull(QuickNavigationMenuKeyHandler.BoundaryItem(menu, Key.Down));
+
+        var first = new MenuItem();
+        var last = new MenuItem();
+        menu.Items.Add(first);
+        menu.Items.Add(new Separator());
+        menu.Items.Add(last);
+        menu.Items.Add(new MenuItem { Visibility = Visibility.Collapsed });
+        Assert.AreSame(first, QuickNavigationMenuKeyHandler.BoundaryItem(menu, Key.Down));
+        Assert.AreSame(last, QuickNavigationMenuKeyHandler.BoundaryItem(menu, Key.Up));
+    }
+
+    [StaTestMethod]
+    public void EnterSubmenu_ReopensAfterKeyboardDismissalWithoutRefocusingTheParent()
+    {
+        var root = new QuickNavigationSurface();
+        var parent = new MenuItem();
+        parent.Items.Add(new MenuItem { Header = "Folder" });
+        root.Items.Add(parent);
+        var host = new System.Windows.Controls.Primitives.Popup { Child = root };
+        try
+        {
+            host.IsOpen = true;
+            root.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            QuickNavigationMenuKeyHandler.EnterSubmenu(parent);
+            Assert.IsTrue(parent.IsSubmenuOpen);
+            QuickNavigationSubmenuKeepAlive.CloseFromKeyboard(parent);
+            Assert.IsFalse(parent.IsSubmenuOpen);
+            QuickNavigationMenuKeyHandler.EnterSubmenu(parent);
+            Assert.IsTrue(parent.IsSubmenuOpen);
+        }
+        finally
+        {
+            parent.IsSubmenuOpen = false;
+            host.IsOpen = false;
         }
     }
 

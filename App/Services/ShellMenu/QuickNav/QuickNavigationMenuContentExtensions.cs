@@ -1,18 +1,13 @@
 using System.Windows;
-using System.Windows.Media.Imaging;
 using Lertaro.PluginSdk.Abstractions;
 using Lertaro.PluginSdk.Abstractions.Plugins;
 using Lertaro.PluginSdk.Abstractions.Plugins.WindowAdapters;
 using Lertaro.PluginSdk.Services;
-using Imaging = System.Windows.Interop.Imaging;
 using MenuItem = System.Windows.Controls.MenuItem;
-using ContextMenu = System.Windows.Controls.ContextMenu;
-using Image = System.Windows.Controls.Image;
 using Separator = System.Windows.Controls.Separator;
 using Application = System.Windows.Application;
 using MouseButtonEventHandler = System.Windows.Input.MouseButtonEventHandler;
 
-using Lertaro.App.Services.ShellIcons;
 using Lertaro.App.Services.Plugin;
 using Lertaro.App.Services.ShellMenu.QuickNav.RightClickActions;
 using Lertaro.App.Converters;
@@ -22,14 +17,7 @@ namespace Lertaro.App.Services.ShellMenu.QuickNav;
 // points used by other callers.
 internal static class QuickNavigationMenuContentExtensions
 {
-    // Explicit SeparatorBrush reference (SetResourceReference, not a plain Style lookup) rather than a
-    // bare `new Separator()`: this popup's items are built entirely in code with no local Style set, so
-    // it was left depending on Menu.xaml's implicit TargetType="Separator" style resolving correctly for
-    // an ad-hoc ContextMenu -- it visually came out a noticeably different, more saturated color than
-    // the actions menu's own separator, which uses SeparatorBrush directly rather than through implicit
-    // style matching. Forcing the same resource here, the same way ActionFlyout.cs already does for its
-    // own code-built popup chrome (SetResourceReference, so it still follows live theme switching),
-    // guarantees the two actually match instead of relying on two different resolution paths agreeing.
+    // Match the separator in the action flyout across theme changes.
     internal static Separator CreateSeparator()
     {
         var separator = new Separator();
@@ -42,7 +30,7 @@ internal static class QuickNavigationMenuContentExtensions
     // own section headers use (ActionMenuItemTemplate's SectionHeaderVisibility block), via a dedicated
     // style (QuickNavGroupHeaderStyle in Menu.xaml) since this popup's items are plain MenuItems, not
     // ActionMenuItemTemplate-driven rows.
-    internal static MenuItem CreateGroupHeader(string groupName, Action? headerAction, string? headerActionTooltip, ContextMenu contextMenu) =>
+    internal static MenuItem CreateGroupHeader(string groupName, Action? headerAction, string? headerActionTooltip, QuickNavigationSurface contextMenu) =>
         CreateHeaderMenuItem(groupName, headerAction, headerActionTooltip, contextMenu);
 
     // Shared by the root-level provider group header (Show()) and any DynamicMenuItem a provider marks
@@ -50,7 +38,7 @@ internal static class QuickNavigationMenuContentExtensions
     // the root one. Header set to a plain string with no action, or a Grid (label + button) once one
     // is wired -- QuickNavGroupHeaderStyle's TemplateBinding only works for the former, hence the two
     // separate styles in Menu.xaml.
-    private static MenuItem CreateHeaderMenuItem(string text, Action? headerAction, string? headerActionTooltip, ContextMenu contextMenu)
+    private static MenuItem CreateHeaderMenuItem(string text, Action? headerAction, string? headerActionTooltip, QuickNavigationSurface contextMenu)
     {
         if (headerAction == null)
         {
@@ -83,18 +71,11 @@ internal static class QuickNavigationMenuContentExtensions
             ToolTip = headerActionTooltip
         };
         System.Windows.Controls.Grid.SetColumn(button, 1);
-        // Closes the menu and runs the action the same way triggerAction below does for any normal
-        // leaf item's OnExecute -- including the PlacementTarget.Hide() call, which turned out to
-        // matter here: without it, the prompt window PluginFieldPromptWindow.ShowInternal opens could
-        // still pick the popup's own (by-then-closing) helper window as its Owner, and WPF closes a
-        // window's owned windows right along with it -- the new prompt would flash open and
-        // immediately close again. Deferred to Background so the menu is fully gone by the time the
-        // action's own UI shows, matching every other item's click handling.
+        // Close before opening a prompt so it cannot inherit the transient host.
         button.Click += (s, e) =>
         {
             e.Handled = true;
             contextMenu.IsOpen = false;
-            (contextMenu.PlacementTarget as Window)?.Hide();
             Application.Current.Dispatcher.BeginInvoke(headerAction, System.Windows.Threading.DispatcherPriority.Background);
         };
         grid.Children.Add(button);
@@ -114,7 +95,7 @@ internal static class QuickNavigationMenuContentExtensions
 
     // Caps how wide a single cascading-menu row's own text is allowed to grow before it starts
     // scrolling instead -- without this, a long file/folder name (see GitHub issue #184: a level-3
-    // Explorer folder with a long name) made the whole ContextMenu/Popup auto-size to fit it, dragging
+    // Explorer folder with a long name) made the whole QuickNavigationSurface/Popup auto-size to fit it, dragging
     // every OTHER row's column out just as wide. Chosen to comfortably fit a typical folder name at this
     // menu's own FontSize (13, see Menu.xaml) without still feeling like a Listary-style cramped fixed
     // width -- not user-configurable, matching how every other row metric in this menu is a fixed value.
@@ -147,78 +128,51 @@ internal static class QuickNavigationMenuContentExtensions
         return header;
     }
 
-    internal static MenuItem CreateMenuItem(DynamicMenuItem item, ISearchResult result, IQuickNavigationProvider provider, ContextMenu contextMenu, QuickNavTriggerContext trigger, bool enableRightClick = true)
+    internal static void SetItemHeader(MenuItem row, string text)
     {
-        if (item.IsHeader)
+        if (row.Header is System.Windows.Controls.TextBlock current)
         {
-            return CreateHeaderMenuItem(item.Text, item.OnExecute, null, contextMenu);
+            current.Text = text;
+            return;
+        }
+        if (row.Header is System.Windows.Controls.ScrollViewer { Content: System.Windows.Controls.TextBlock old }
+            && old.Text == text) return;
+        row.Header = new System.Windows.Controls.TextBlock
+        {
+            Text = text, MaxWidth = MaxItemTextWidth, VerticalAlignment = VerticalAlignment.Center
+        };
+    }
+
+    // Recent folders often include the entire parent path. Only the highlighted row
+    // can scroll, so defer its ScrollViewer and animation listeners until interaction.
+    internal static void EnableMarqueeIfNeeded(MenuItem row)
+    {
+        if (row.Header is System.Windows.Controls.TextBlock title && title.ActualWidth >= MaxItemTextWidth - 1)
+            row.Header = CreateItemHeader(title.Text);
+    }
+
+    internal static MenuItem CreateMenuItem(DynamicMenuItem item, ISearchResult result,
+        IQuickNavigationProvider provider, QuickNavigationSurface contextMenu, QuickNavTriggerContext trigger,
+        bool enableRightClick = true, MenuItem? existing = null)
+    {
+        if (item.IsHeader) return CreateHeaderMenuItem(item.Text, item.OnExecute, null, contextMenu);
+
+        var hasChildren = item.HasSubMenu && item.SubMenuHandle != IntPtr.Zero;
+        var menuItem = existing?.DataContext is QuickNavigationRow prior && prior.HasChildren == hasChildren
+            ? existing : new MenuItem();
+        var row = menuItem.DataContext as QuickNavigationRow ?? new QuickNavigationRow(menuItem, contextMenu, hasChildren);
+        menuItem.IsEnabled = menuItem.Focusable = !item.IsDisabled;
+
+        var itemPath = hasChildren
+            ? QuickNavigationPathResolver.TryResolveSubMenuPath(provider, item.SubMenuHandle)
+            : QuickNavigationPathResolver.TryResolveCommandPath(provider, item.CommandId);
+        if (hasChildren)
+        {
+            ((MenuItem)menuItem.Items[0]).Header = TranslationService.Get("QuickNav_Loading");
+            row.LoadChildren = () => _ = QuickNavigationSubMenuLoader.EnsureLoadedAsync(menuItem, result, item, provider, contextMenu, trigger);
         }
 
-        var menuItem = new MenuItem { Header = CreateItemHeader(item.Text), IsEnabled = !item.IsDisabled, Focusable = !item.IsDisabled };
-
-        if (item.HBitmapItem != IntPtr.Zero)
-        {
-            try
-            {
-                menuItem.Icon = new Image
-                {
-                    Source = Imaging.CreateBitmapSourceFromHBitmap(
-                        item.HBitmapItem,
-                        IntPtr.Zero,
-                        Int32Rect.Empty,
-                        BitmapSizeOptions.FromEmptyOptions())
-                };
-            }
-            catch { }
-        }
-
-        if (item.HBitmapItem == IntPtr.Zero && !string.IsNullOrWhiteSpace(item.IconPathData))
-        {
-            try { menuItem.Icon = new Image { Source = PluginSdk.Helpers.VectorIconHelper.CreateVectorIcon(item.IconPathData, "TextPrimary") }; }
-            catch (Exception ex) { Core.Logger.Log($"[QuickNavigation] Invalid vector icon: {ex.Message}", Core.LogLevel.Warn); }
-        }
-
-        string? itemPath = null;
-        if (item.HasSubMenu && item.SubMenuHandle != IntPtr.Zero)
-        {
-            itemPath = QuickNavigationPathResolver.TryResolveSubMenuPath(provider, item.SubMenuHandle);
-            menuItem.Items.Add(new MenuItem { Header = TranslationService.Get("QuickNav_Loading"), IsEnabled = false });
-            menuItem.GotKeyboardFocus += (s, e) =>
-            {
-                QuickNavigationSubMenuLoader.EnsureLoaded(menuItem, result, item, provider, contextMenu, trigger);
-                Application.Current.Dispatcher.BeginInvoke(new Action(() => { if (menuItem.IsKeyboardFocusWithin || menuItem.IsFocused) menuItem.IsSubmenuOpen = true; }));
-            };
-            menuItem.MouseEnter += (s, e) => QuickNavigationSubMenuLoader.EnsureLoaded(menuItem, result, item, provider, contextMenu, trigger);
-            menuItem.SubmenuOpened += (s, e) => { if (e.OriginalSource == menuItem) QuickNavigationSubMenuLoader.EnsureLoaded(menuItem, result, item, provider, contextMenu, trigger); };
-            QuickNavigationSubmenuKeepAlive.Attach(menuItem, contextMenu);
-        }
-        else
-        {
-            itemPath = QuickNavigationPathResolver.TryResolveCommandPath(provider, item.CommandId);
-        }
-
-        if (menuItem.Icon == null && !string.IsNullOrEmpty(itemPath) && item.OnExecute == null)
-        {
-            if (Helpers.FavoriteUrlHelper.IsWebUrl(itemPath))
-            {
-                menuItem.Icon = new Image { Source = Helpers.FavoriteUrlHelper.Icon };
-            }
-            else
-            {
-                var isDir = item.HasSubMenu;
-                var cached = ShellIconHelper.GetIconFromCacheOnly(itemPath, isDir, out var needsLoad);
-                if (cached != null) menuItem.Icon = new Image { Source = cached };
-                if (needsLoad)
-                {
-                    Task.Run(() =>
-                    {
-                        var icon = ShellIconHelper.GetIconForPath(itemPath, isDir);
-                        if (icon != null) Application.Current.Dispatcher.BeginInvoke(() => menuItem.Icon = new Image { Source = icon });
-                    });
-                }
-            }
-        }
-
+        row.SetIcon(menuItem, item, itemPath);
         var canNavigate = IsPathAvailable(item, itemPath);
 
         void TriggerAction(bool newTab)
@@ -239,7 +193,6 @@ internal static class QuickNavigationMenuContentExtensions
             if (!CanExecutePath(item, itemPath)) return;
 
             contextMenu.IsOpen = false;
-            (contextMenu.PlacementTarget as Window)?.Hide();
             Application.Current.Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (tabAction != null)
@@ -271,7 +224,6 @@ internal static class QuickNavigationMenuContentExtensions
                 ? QuickNavigationNavigator.GetTabAction(trigger, item, itemPath, canNavigate, newTab: true)
                 : null;
             contextMenu.IsOpen = false;
-            (contextMenu.PlacementTarget as Window)?.Hide();
             Application.Current.Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (tabAction != null)
@@ -282,35 +234,9 @@ internal static class QuickNavigationMenuContentExtensions
                 System.Windows.Threading.DispatcherPriority.Background);
         });
 
-        // Consume the release even on root rows without a flyout. Otherwise WPF also raises
-        // Click and navigates the current tab after the new-tab request.
-        menuItem.AddHandler(UIElement.PreviewMouseRightButtonUpEvent, new MouseButtonEventHandler((s, e) =>
-        {
-            if (QuickNavigationMenu.FindVisualParent<MenuItem>(e.OriginalSource as DependencyObject) == menuItem)
-            {
-                e.Handled = true;
-                TriggerAction(newTab: true);
-            }
-        }), handledEventsToo: true);
-
-        if (item.HasSubMenu && item.SubMenuHandle != IntPtr.Zero)
-        {
-            menuItem.AddHandler(UIElement.PreviewMouseLeftButtonUpEvent, new MouseButtonEventHandler((s, e) =>
-            {
-                if (QuickNavigationMenu.FindVisualParent<MenuItem>(e.OriginalSource as DependencyObject) == menuItem)
-                {
-                    e.Handled = true;
-                    triggerAction();
-                }
-            }), handledEventsToo: true);
-        }
-        else
-        {
-            menuItem.Click += (s, e) => { if (e.Source == menuItem) triggerAction(); };
-        }
-
-        menuItem.PreviewKeyDown += (s, e) =>
-            QuickNavigationMenuKeyHandler.HandlePreviewKeyDown(e, menuItem, item, contextMenu, itemPath, canNavigate, enableRightClick, triggerAction);
+        row.Execute = TriggerAction;
+        row.KeyDown = e => QuickNavigationMenuKeyHandler.HandlePreviewKeyDown(e, menuItem, item,
+            contextMenu, itemPath, canNavigate, enableRightClick, triggerAction);
 
         return menuItem;
     }
@@ -331,8 +257,14 @@ internal static class QuickNavigationMenuContentExtensions
             if (menuItem.IsEnabled && !item.IsDisabled && item.IsActionable && item.HasSubMenu && canNavigate)
                 openFolder();
         }
-        QuickNavigationMenuKeyHandler.AttachShortcut(menuItem, item, OpenFolder);
+        if (!QuickNavigationMenuKeyHandler.AttachShortcut(menuItem, item, OpenFolder))
+            SetItemHeader(menuItem, item.Text);
+        if (menuItem.DataContext is QuickNavigationRow row) row.OpenFolder = OpenFolder;
+        else AttachMiddleGesture(menuItem, OpenFolder);
+    }
 
+    internal static Action AttachMiddleGesture(MenuItem menuItem, Action openFolder)
+    {
         var pressed = false;
         MouseButtonEventHandler handle = (s, e) =>
         {
@@ -351,11 +283,12 @@ internal static class QuickNavigationMenuContentExtensions
             var wasPressed = pressed;
             pressed = false;
             e.Handled = true;
-            if (wasPressed) OpenFolder();
+            if (wasPressed) openFolder();
         };
         menuItem.AddHandler(UIElement.PreviewMouseDownEvent, handle, handledEventsToo: true);
         menuItem.AddHandler(UIElement.PreviewMouseUpEvent, handle, handledEventsToo: true);
         menuItem.MouseLeave += (s, e) => pressed = false;
         menuItem.Unloaded += (s, e) => pressed = false;
+        return () => pressed = false;
     }
 }

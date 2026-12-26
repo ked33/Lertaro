@@ -1,7 +1,5 @@
 using System.Runtime.CompilerServices;
 using MenuItem = System.Windows.Controls.MenuItem;
-using ContextMenu = System.Windows.Controls.ContextMenu;
-using MouseEventHandler = System.Windows.Input.MouseEventHandler;
 using Popup = System.Windows.Controls.Primitives.Popup;
 
 namespace Lertaro.App.Services.ShellMenu.QuickNav;
@@ -32,7 +30,7 @@ internal static class QuickNavigationSubmenuKeepAlive
 
     private static readonly ConditionalWeakTable<MenuItem, BranchState> _branches = new();
 
-    public static void Attach(MenuItem menuItem, ContextMenu contextMenu)
+    public static void Attach(MenuItem menuItem, QuickNavigationSurface contextMenu)
     {
         menuItem.SubmenuOpened += (s, e) =>
         {
@@ -42,7 +40,17 @@ internal static class QuickNavigationSubmenuKeepAlive
             menuItem.Dispatcher.BeginInvoke(() => TrackPointerOverBranch(menuItem), System.Windows.Threading.DispatcherPriority.Loaded);
         };
 
-        menuItem.SubmenuClosed += (s, e) => ReopenIfStillPointedAt(menuItem, contextMenu);
+        menuItem.SubmenuClosed += (_, e) =>
+        {
+            if (e.OriginalSource == menuItem) ReopenIfStillPointedAt(menuItem, contextMenu);
+        };
+    }
+
+    internal static void CloseFromKeyboard(MenuItem menuItem)
+    {
+        // Explicit keyboard navigation takes precedence over a stationary pointer.
+        _branches.Remove(menuItem);
+        menuItem.IsSubmenuOpen = false;
     }
 
     // Bound remembered on every pointer move inside the branch, not once when it opens: EnsureLoaded
@@ -51,22 +59,20 @@ internal static class QuickNavigationSubmenuKeepAlive
     // what lets the check below tell "pointer is in there" from "pointer left to somewhere else".
     private static void TrackPointerOverBranch(MenuItem menuItem)
     {
-        if (menuItem.Template.FindName(SubmenuPopupPartName, menuItem) is not Popup popup || popup.Child is not System.Windows.FrameworkElement child)
+        if (!menuItem.IsSubmenuOpen || menuItem.Template?.FindName(SubmenuPopupPartName, menuItem)
+            is not Popup { IsOpen: true, Child: System.Windows.FrameworkElement child } popup)
             return;
 
         RememberBounds(menuItem, child);
 
-        MouseEventHandler? handler = null;
-        handler = (s, e) =>
+        void Moved(object sender, System.Windows.Input.MouseEventArgs e) => RememberBounds(menuItem, child);
+        void Closed(object? sender, EventArgs e)
         {
-            if (!popup.IsOpen)
-            {
-                child.MouseMove -= handler;
-                return;
-            }
-            RememberBounds(menuItem, child);
-        };
-        child.MouseMove += handler;
+            child.MouseMove -= Moved;
+            popup.Closed -= Closed;
+        }
+        child.MouseMove += Moved;
+        popup.Closed += Closed;
     }
 
     private static void RememberBounds(MenuItem menuItem, System.Windows.FrameworkElement child)
@@ -84,7 +90,7 @@ internal static class QuickNavigationSubmenuKeepAlive
             size.Width * scale.DpiScaleX, size.Height * scale.DpiScaleY);
     }
 
-    private static void ReopenIfStillPointedAt(MenuItem menuItem, ContextMenu contextMenu)
+    private static void ReopenIfStillPointedAt(MenuItem menuItem, QuickNavigationSurface contextMenu)
     {
         // The root closing is the one dismissal that takes this branch with it legitimately -- and every
         // item action does exactly that (triggerAction sets contextMenu.IsOpen = false first), so this
@@ -105,7 +111,9 @@ internal static class QuickNavigationSubmenuKeepAlive
         // still in menuItem.Items), so nothing reloads and no async rebuild is kicked off again.
         menuItem.Dispatcher.BeginInvoke(() =>
         {
-            if (contextMenu.IsOpen && !menuItem.IsSubmenuOpen) menuItem.IsSubmenuOpen = true;
+            if (contextMenu.IsOpen && !menuItem.IsSubmenuOpen
+                && _branches.TryGetValue(menuItem, out var current) && current == branch)
+                menuItem.IsSubmenuOpen = true;
         }, System.Windows.Threading.DispatcherPriority.Send);
     }
 

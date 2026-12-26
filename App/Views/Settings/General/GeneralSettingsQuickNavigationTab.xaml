@@ -73,6 +73,16 @@
     </UserControl.Resources>
 
     <StackPanel>
+        <Border Style="{StaticResource SettingsCard}" Margin="0,0,0,12">
+            <StackPanel>
+                <CheckBox x:Name="RowQuickNavShowHoveredFolder"
+                          Content="{Binding Source={x:Static services:TranslationManager.Instance}, Path=[General_QuickNavShowHoveredFolder]}"
+                          IsChecked="{Binding General.ShowHoveredFolderInQuickNav, Mode=TwoWay}"/>
+                <TextBlock Text="{Binding Source={x:Static services:TranslationManager.Instance}, Path=[General_QuickNavShowHoveredFolderHint]}"
+                           Style="{StaticResource SettingsHintText}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+            </StackPanel>
+        </Border>
+
         <TextBlock Style="{StaticResource SettingsHintText}" Margin="0,0,0,12"
                     Text="{Binding Source={x:Static services:TranslationManager.Instance}, Path=[General_QuickNavHint]}"/>
 

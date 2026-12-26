@@ -538,6 +538,8 @@
   "General_ActionMenuGroupOrderHint": "Reordena las secciones (acciones integradas, Acciones Personalizadas y cualquier sección añadida por complementos) que se muestran en el menú de acciones del botón derecho.",
   "General_QuickNavTitle": "Navegación Rápida",
   "General_QuickNavHint": "Ordena los grupos de proveedores del menú de navegación rápida, que se abre con doble clic o clic central en un área vacía. Los proveedores desactivados no aparecen.",
+  "General_QuickNavShowHoveredFolder": "Mostrar la carpeta bajo el cursor al hacer clic con el botón central",
+  "General_QuickNavShowHoveredFolderHint": "En el Explorador de archivos, la carpeta bajo el cursor aparece al principio del menú. Identificarla puede retrasar la apertura del menú.",
   "General_QuickNavListTitle": "Orden de Proveedores",
   "About_Title": "Acerca de",
   "About_Version": "v{0}",

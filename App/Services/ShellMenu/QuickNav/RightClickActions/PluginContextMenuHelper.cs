@@ -5,7 +5,6 @@ using System.Windows.Input;
 using Lertaro.PluginSdk.Abstractions;
 using Lertaro.PluginSdk.Abstractions.Plugins;
 using MenuItem = System.Windows.Controls.MenuItem;
-using ContextMenu = System.Windows.Controls.ContextMenu;
 using StackPanel = System.Windows.Controls.StackPanel;
 using Border = System.Windows.Controls.Border;
 using Application = System.Windows.Application;
@@ -27,7 +26,7 @@ public static class PluginContextMenuHelper
     // the shared ActionMenuBuilder pipeline (built-in actions + shell group), just rendered as a flyout.
     private const SearchWindowType MenuWindowType = SearchWindowType.Main;
 
-    public static void Show(bool canNavigate, string? itemPath, bool hasSubMenu, MenuItem menuItem, ContextMenu contextMenu)
+    internal static void Show(bool canNavigate, string? itemPath, bool hasSubMenu, MenuItem menuItem, QuickNavigationSurface contextMenu)
     {
         if (!canNavigate || string.IsNullOrEmpty(itemPath)) return;
 
@@ -100,7 +99,7 @@ public static class PluginContextMenuHelper
         Dictionary<uint, IDynamicActionProvider> cmdMap,
         Dictionary<IntPtr, IDynamicActionProvider> subMap,
         MenuItem menuItem,
-        ContextMenu contextMenu)
+        QuickNavigationSurface contextMenu)
     {
         var rightClickMenu = new System.Windows.Controls.Menu
         {
@@ -119,7 +118,6 @@ public static class PluginContextMenuHelper
         {
             _currentRightClickPopup?.IsOpen = false;
             contextMenu.IsOpen = false;
-            (contextMenu.PlacementTarget as Window)?.Hide();
         };
         var view = new QuickNavShimView(closeFlyout);
         var flyoutStyle = (Style)Application.Current.FindResource("ActionFlyoutMenuItemStyle");
@@ -254,7 +252,7 @@ public static class PluginContextMenuHelper
                 }
 
                 QuickNavigationMenu.IsShowingShellMenu = false;
-                if (contextMenu.PlacementTarget is Window win && contextMenu.IsOpen)
+                if (contextMenu.IsOpen && Window.GetWindow(contextMenu) is Window win)
                 {
                     win.Activate();
                     contextMenu.Focus();

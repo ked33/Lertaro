@@ -538,6 +538,8 @@
   "General_ActionMenuGroupOrderHint": "우클릭 동작 메뉴에 표시되는 섹션(내장 동작, 사용자 지정 동작 및 플러그인이 추가한 섹션)의 순서를 재정렬합니다.",
   "General_QuickNavTitle": "빠른 탐색",
   "General_QuickNavHint": "빠른 탐색 메뉴의 제공자 그룹 순서를 지정합니다. 빈 영역을 두 번 클릭하거나 가운데 버튼으로 클릭하면 이 메뉴가 열립니다. 비활성 제공자는 표시하지 않습니다.",
+  "General_QuickNavShowHoveredFolder": "가운데 버튼을 클릭할 때 마우스 아래 폴더 표시",
+  "General_QuickNavShowHoveredFolderHint": "파일 탐색기에서 마우스 포인터 아래의 폴더를 메뉴 맨 위에 표시합니다. 폴더를 확인하는 동안 메뉴가 늦게 열릴 수 있습니다.",
   "General_QuickNavListTitle": "제공자 순서",
   "About_Title": "정보",
   "About_Version": "v{0}",

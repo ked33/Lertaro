@@ -6,6 +6,17 @@ namespace Lertaro.App.Tests.Services.ShellMenu.ActionFlyout;
 public sealed class MenuHelperWindowTests
 {
     [TestMethod]
+    [DataRow(-1000, 120, 320, 400, -1000, 120)]
+    [DataRow(-10, 990, 320, 400, -320, 600)]
+    [DataRow(-2010, 0, 320, 400, -1920, 40)]
+    [DataRow(-200, 100, 2100, 1200, -1920, 40)]
+    public void Fit_ClampsToTheClickedMonitorsWorkArea(int x, int y, int width, int height, int left, int top)
+    {
+        var area = new System.Drawing.Rectangle(-1920, 40, 1920, 960);
+        Assert.AreEqual(new System.Drawing.Point(left, top), MenuHelperWindow.Fit(new(x, y), area, width, height));
+    }
+
+    [TestMethod]
     [DataRow(2)]
     [DataRow(0)]
     public void DismissalReturnsForegroundToTheWindowThatOpenedTheMenu(int foreground)

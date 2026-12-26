@@ -1,94 +1,120 @@
 using System.Windows;
 using System.Windows.Interop;
-
 using Lertaro.App.Helpers.Visuals;
-using Lertaro.App.Services.Theme;
+using Lertaro.App.Services.ShellMenu.QuickNav;
 using Lertaro.App.Views.Controls.Dialogs;
+using Lertaro.App.Views.InlineSearchWindow.Helpers;
 using Lertaro.Core.Hook;
+using Border = System.Windows.Controls.Border;
+using ScrollViewer = System.Windows.Controls.ScrollViewer;
+using Point = System.Drawing.Point;
+using Native = Lertaro.App.Views.InlineSearchWindow.Helpers.InlineSearchWindowNativeMethods;
 
 namespace Lertaro.App.Services.ShellMenu.ActionFlyout;
 
-// ITransientHostWindow: this exists to anchor a menu and dies with it, so no dialog may be owned to it
-// -- see the interface for what that costs when it happens.
-internal class MenuHelperWindow : Window, ITransientHostWindow
+// The menu is the content of this transient host. Keep its HWND and measured rows
+// together off screen so reopening does not create a second window or render target.
+internal sealed class MenuHelperWindow : Window, ITransientHostWindow
 {
-    // One window for the process, not one per right-click: each menu used to pay a fresh handle, render
-    // target and foreground handoff, and leave a new HwndWrapper class GUID behind in every window
-    // enumerator. A closed WPF window cannot be shown again, so this one is shown once and then only moved;
-    // anything that does close it drops the singleton, and the next Acquire builds a replacement.
+    private const uint MoveOnly = Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE;
     private static MenuHelperWindow? _shared;
     private IntPtr _returnFocusTo;
+    private Point _origin;
+    private readonly ScrollViewer _scroll = new()
+    {
+        Focusable = false,
+        VerticalScrollBarVisibility = System.Windows.Controls.ScrollBarVisibility.Auto
+    };
 
     internal static IntPtr HandleIfCreated => _shared == null ? IntPtr.Zero : new WindowInteropHelper(_shared).Handle;
 
     private MenuHelperWindow()
     {
-        Width = 1; Height = 1;
         WindowStyle = WindowStyle.None;
-        // Shown, but only ever to be activated and to give the ContextMenu a placement target that outlives
-        // it: nothing may be painted in it. A chromeless window still keeps WS_THICKFRAME while ResizeMode
-        // stays at its CanResize default, and Win11 draws that frame as a rounded stroke with a shadow, so
-        // around a 1x1 client area it read as a 13x13 hollow ring in the menu's own shadow gap (issue #468).
-        // NoResize drops the frame, but the smallest a WPF window gets is still 2x2. Layered, transparent and
-        // at zero opacity is the only state with no pixels at all: the window stays showable and activatable,
-        // which is all this one is for.
         ResizeMode = ResizeMode.NoResize;
-        AllowsTransparency = true;
-        Background = System.Windows.Media.Brushes.Transparent;
-        Opacity = 0;
-        ShowInTaskbar = false; IsTabStop = false; Focusable = true;
-        ThemedWindowIconHelper.Apply(this);
-        // The one real top-level window on this path. ShowInTaskbar=false only removes the taskbar button
-        // (WPF points the owner at its hidden window); the Alt+Tab entry goes away only with WS_EX_TOOLWINDOW.
-        AltTabExcluder.Attach(this);
-        Deactivated += (_, _) => LostActivation?.Invoke();
-
-        // Alt+Tab, Alt+F4 or a task-view close can close this window. Show() on a closed Window throws and
-        // Acquire would hit it on the next right-click, so hand the next caller a fresh instance instead.
+        SizeToContent = SizeToContent.WidthAndHeight;
+        ShowInTaskbar = false;
+        ShowActivated = false;
+        SetResourceReference(BackgroundProperty, "MenuBackground");
+        var border = new Border { Child = _scroll };
+        border.SetResourceReference(StyleProperty, "MenuPopupChrome");
+        System.Windows.Controls.Grid.SetIsSharedSizeScope(border, true);
+        WindowSurface.Apply(this, border);
+        Content = border;
+        WindowParking.Park(this);
+        SizeChanged += (_, _) => { if (_scroll.Content is QuickNavigationSurface { IsOpen: true }) Place(); };
+        Deactivated += (_, _) =>
+        {
+            if (!QuickNavigationMenu.IsShowingShellMenu && _scroll.Content is QuickNavigationSurface menu)
+                menu.IsOpen = false;
+        };
         Closed += (_, _) =>
         {
-            if (ReferenceEquals(_shared, this))
-                _shared = null;
+            if (ReferenceEquals(_shared, this)) _shared = null;
+            if (_scroll.Content is QuickNavigationSurface menu) menu.IsOpen = false;
+            _scroll.Content = null;
         };
     }
 
-    // Owned by whichever menu is using the window right now, cleared when that menu lets go: a handler left
-    // behind by a previous menu would close the next one the first time it loses activation.
-    internal Action? LostActivation { get; set; }
-
-    /// <summary>Shows the shared anchor at a physical screen point, or moves it there when it is already up.</summary>
-    internal static MenuHelperWindow Acquire(int physicalX, int physicalY)
+    internal static MenuHelperWindow Prewarm(QuickNavigationSurface menu)
     {
         var window = _shared ??= new MenuHelperWindow();
-        // Show can activate the helper. A replacement popup reusing the foreground helper
-        // inherits the original window so either popup can return focus to Explorer.
-        var foreground = ExplorerNativeHooks.GetForegroundWindow();
-        if (foreground != IntPtr.Zero && foreground != HandleIfCreated)
-            window._returnFocusTo = foreground;
-        if (!window.IsVisible)
-        {
-            // Parked before the first Show, like every other window here: Show hands the window to the OS,
-            // which paints it at WPF's cascade position, and that position outlives the move into place in
-            // every window enumerator.
-            WindowParking.Park(window);
-            window.Show();
-        }
-        WindowParking.PlaceAtPoint(window, physicalX, physicalY);
+        window._scroll.Content = menu;
+        if (!window.IsVisible) window.Show();
         return window;
     }
 
-    /// <summary>Hands the anchor back to the parking row; it is not closed, because it is never created twice.</summary>
-    internal static void Release(MenuHelperWindow window)
+    internal static void Discard(QuickNavigationSurface menu)
     {
-        window.LostActivation = null;
-        if (!ReferenceEquals(_shared, window)) return;
+        if (_shared != null && ReferenceEquals(_shared._scroll.Content, menu))
+            _shared._scroll.Content = null;
+    }
 
-        var target = window._returnFocusTo;
-        window._returnFocusTo = IntPtr.Zero;
+    internal static MenuHelperWindow Acquire(QuickNavigationSurface menu, int physicalX, int physicalY)
+    {
+        var foreground = ExplorerNativeHooks.GetForegroundWindow();
+        var window = Prewarm(menu);
+        if (foreground != IntPtr.Zero && foreground != HandleIfCreated)
+            window._returnFocusTo = foreground;
+        window._origin = new Point(physicalX, physicalY);
+        var area = Screen.FromPoint(window._origin).WorkingArea;
+        var scale = InlineCardSpace.DpiScaleFor(InlineCardSpace.MonitorForPoint(window._origin));
+        window.MaxHeight = area.Height / scale.Y;
+        window.MaxWidth = area.Width / scale.X;
+        window.UpdateLayout();
+        window.Place(activate: true);
+        return window;
+    }
+
+    private void Place(bool activate = false)
+    {
+        var area = Screen.FromPoint(_origin).WorkingArea;
+        var scale = InlineCardSpace.DpiScaleFor(InlineCardSpace.MonitorForPoint(_origin));
+        var point = Fit(_origin, area, (int)Math.Ceiling(ActualWidth * scale.X), (int)Math.Ceiling(ActualHeight * scale.Y));
+        // The HWND already exists. Move both physical coordinates and activate in
+        // one operation. A later resize must never reclaim focus from another app.
+        if (!Native.SetWindowPos(HandleIfCreated, IntPtr.Zero, point.X, point.Y, 0, 0,
+            activate ? Native.SWP_NOSIZE : MoveOnly))
+            WindowParking.PlaceAtPoint(this, point.X, point.Y);
+    }
+
+    internal static Point Fit(Point origin, Rectangle area, int width, int height) => new(
+        Math.Clamp(origin.X, area.Left, Math.Max(area.Left, area.Right - width)),
+        Math.Clamp(origin.Y, area.Top, Math.Max(area.Top, area.Bottom - height)));
+
+    internal void Release(bool keepRows)
+    {
+        if (!ReferenceEquals(_shared, this)) return;
+        var target = _returnFocusTo;
+        _returnFocusTo = IntPtr.Zero;
+        const int offScreen = (int)WindowParking.OffScreen;
+        if (!Native.SetWindowPos(HandleIfCreated, IntPtr.Zero, offScreen, offScreen, 0, 0, MoveOnly))
+            WindowParking.Park(this);
+        if (!keepRows) _scroll.Content = null;
+        _scroll.ScrollToTop();
         RelinquishForeground(HandleIfCreated, ExplorerNativeHooks.GetForegroundWindow(), target,
             hwnd => ExplorerNativeHooks.IsWindowVisible(hwnd) && !ExplorerNativeHooks.IsIconic(hwnd)
-                && ExplorerNativeHooks.SetForegroundWindow(hwnd), window.Hide);
-        WindowParking.Park(window);
+                && ExplorerNativeHooks.SetForegroundWindow(hwnd), Hide);
     }
 
     internal static void RelinquishForeground(IntPtr helper, IntPtr foreground, IntPtr target,

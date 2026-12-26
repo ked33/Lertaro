@@ -538,6 +538,8 @@
   "General_ActionMenuGroupOrderHint": "右クリックのアクションメニューに表示されるセクション（組み込みアクション、カスタムアクション、およびプラグインが追加したセクション）の表示順序を変更します。",
   "General_QuickNavTitle": "クイックナビゲーション",
   "General_QuickNavHint": "クイックナビゲーションのプロバイダーグループの順序を指定します。空白部分のダブルクリックまたは中クリックで開くメニューです。無効なプロバイダーは表示されません。",
+  "General_QuickNavShowHoveredFolder": "中クリックでホバー中のフォルダーを表示",
+  "General_QuickNavShowHoveredFolderHint": "エクスプローラーでポインターの下にあるフォルダーをメニューの先頭に表示します。フォルダーの特定に時間がかかり、メニューの表示が遅れることがあります。",
   "General_QuickNavListTitle": "プロバイダーの順序",
   "About_Title": "バージョン情報",
   "About_Version": "v{0}",

@@ -538,6 +538,8 @@
   "General_ActionMenuGroupOrderHint": "调整右键动作菜单中各分组（内置动作、自定义动作，以及插件新增的分组）的显示顺序。",
   "General_QuickNavTitle": "快速导航",
   "General_QuickNavHint": "调整快速导航菜单中各提供者分组的顺序。双击或中键点击空白处可打开此菜单；已禁用的提供者不显示。",
+  "General_QuickNavShowHoveredFolder": "中键点击时显示悬停目录",
+  "General_QuickNavShowHoveredFolderHint": "在文件资源管理器中，将鼠标指向的文件夹置于菜单顶部。识别文件夹可能会延迟菜单弹出。",
   "General_QuickNavListTitle": "提供者顺序",
   "About_Title": "关于",
   "About_Version": "v{0}",

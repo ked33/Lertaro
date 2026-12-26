@@ -1,5 +1,4 @@
 using System.Windows;
-using ContextMenu = System.Windows.Controls.ContextMenu;
 using MenuItem = System.Windows.Controls.MenuItem;
 using System.Windows.Input;
 using System.Windows.Threading;
@@ -9,7 +8,7 @@ namespace Lertaro.App.Services.ShellMenu.QuickNav;
 
 internal static class QuickNavigationDeferredItems
 {
-    internal static void Attach(ContextMenu menu, MenuItem row, DynamicMenuItem item,
+    internal static void Attach(QuickNavigationSurface menu, MenuItem row, DynamicMenuItem item,
         Func<DynamicMenuItem, MenuItem> createRow, Func<bool> isCurrent, FrameworkElement? separator = null)
     {
         if (separator != null) separator.Visibility = row.Visibility;
@@ -108,7 +107,7 @@ internal static class QuickNavigationDeferredItems
     }
 
     // Optional rows do not leave leading, trailing or duplicate separators while they are hidden.
-    internal static void UpdateSeparators(ContextMenu menu)
+    internal static void UpdateSeparators(QuickNavigationSurface menu)
     {
         var remaining = menu.Items.OfType<MenuItem>().Count(row => row.Visibility == Visibility.Visible);
         var hasRow = false;
@@ -130,7 +129,7 @@ internal static class QuickNavigationDeferredItems
     // Growing a popup near a screen edge can reposition the whole popup, not just its tail.
     // Wait while an actionable row is being pointed at or navigated, or a submenu is open.
     // Event-driven retries avoid a polling timer while the user browses an existing submenu.
-    internal static bool CanChange(ContextMenu menu) =>
+    internal static bool CanChange(QuickNavigationSurface menu) =>
         Mouse.LeftButton != MouseButtonState.Pressed && Mouse.MiddleButton != MouseButtonState.Pressed
         && Mouse.RightButton != MouseButtonState.Pressed
         && !menu.Items.OfType<MenuItem>()

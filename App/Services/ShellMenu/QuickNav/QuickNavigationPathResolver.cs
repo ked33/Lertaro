@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Reflection;
 using Logger = Lertaro.Core.Logger;
 using LogLevel = Lertaro.Core.LogLevel;
@@ -8,11 +9,13 @@ namespace Lertaro.App.Services.ShellMenu.QuickNav;
 
 public static class QuickNavigationPathResolver
 {
+    private static readonly ConcurrentDictionary<(Type Type, string Name), FieldInfo> Fields = new();
+
     public static string? TryResolveSubMenuPath(IQuickNavigationProvider provider, IntPtr handle)
     {
         try
         {
-            var field = provider.GetType().GetField("_nodeMap", BindingFlags.NonPublic | BindingFlags.Instance);
+            var field = GetField(provider.GetType(), "_nodeMap");
             if (field?.GetValue(provider) is IReadOnlyDictionary<IntPtr, string> map
                 && map.TryGetValue(handle, out var path))
                 return path;
@@ -39,7 +42,7 @@ public static class QuickNavigationPathResolver
     {
         try
         {
-            var field = provider.GetType().GetField("_commandMap", BindingFlags.NonPublic | BindingFlags.Instance);
+            var field = GetField(provider.GetType(), "_commandMap");
             if (field?.GetValue(provider) is IReadOnlyDictionary<uint, string> map
                 && map.TryGetValue(commandId, out var path))
                 return path;
@@ -49,5 +52,15 @@ public static class QuickNavigationPathResolver
         }
         catch { }
         return null;
+    }
+
+    private static FieldInfo? GetField(Type type, string name)
+    {
+        var key = (type, name);
+        if (Fields.TryGetValue(key, out var field)) return field;
+
+        field = type.GetField(name, BindingFlags.NonPublic | BindingFlags.Instance);
+        if (field != null) Fields.TryAdd(key, field);
+        return field;
     }
 }

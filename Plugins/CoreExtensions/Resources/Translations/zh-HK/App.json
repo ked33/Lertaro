@@ -538,6 +538,8 @@
   "General_ActionMenuGroupOrderHint": "調整右鍵動作選單中各群組（內建動作、自訂動作，以及外掛程式新增的群組）的顯示順序。",
   "General_QuickNavTitle": "快速導航",
   "General_QuickNavHint": "調整快速導覽選單中各提供者分組的順序。雙擊或中鍵點擊空白處可開啟此選單；已停用的提供者不顯示。",
+  "General_QuickNavShowHoveredFolder": "按下滑鼠中鍵時顯示懸停目錄",
+  "General_QuickNavShowHoveredFolderHint": "在檔案總管中，將滑鼠指向的資料夾置於選單頂部。辨識資料夾可能會令選單較遲彈出。",
   "General_QuickNavListTitle": "提供者順序",
   "About_Title": "關於",
   "About_Version": "v{0}",
