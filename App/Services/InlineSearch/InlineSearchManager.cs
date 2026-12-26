@@ -85,9 +85,6 @@ public class InlineSearchManager : IDisposable
                 {
                     CloseInlineSearch("ExplorerActivated (Dialog)");
                     SummonWindow();
-                    // The window exists and knows its folder, but the user has not typed yet -- start
-                    // reading that folder now so the first character does not have to wait for the walk.
-                    PrewarmActiveFolderListing();
                 }
                 else
                 {
@@ -127,21 +124,25 @@ public class InlineSearchManager : IDisposable
                     SummonWindow();
                 }
 
-                // Covers both branches above: a scope just changed, or a card just summoned for a dialog
-                // host. Either way the folder is known before anything is typed.
-                PrewarmActiveFolderListing();
+                PrepareSearchFolder();
             }));
     }
 
-    // Starts reading the inline window's current folder so its first keystroke matches a warm listing
-    // instead of walking the folder (see DirectChildrenListingCache). Best-effort: with no window there is
-    // nothing to warm, and the empty-query search that also runs here does no listing work of its own.
-    private void PrewarmActiveFolderListing()
+    internal static bool NeedsListing(bool isDialog, bool focused, string? query) =>
+        !isDialog || focused || !string.IsNullOrWhiteSpace(query);
+
+    // An empty dialog card also serves Ctrl+G. Avoid walking and watching a folder just to leave it.
+    internal void PrepareSearchFolder()
     {
-        var scope = _window?.ViewModel.SearchScope;
-        if (string.IsNullOrEmpty(scope))
+        if (_window is not { IsVisible: true } window) return;
+        var scope = window.ViewModel.SearchScope;
+        if (string.IsNullOrEmpty(scope) || !NeedsListing(_explorerTracker.IsActiveWindowDialog,
+            window.SearchBox.SearchTextBox.IsKeyboardFocusWithin, window.SearchBox.SearchText))
+        {
+            DisposeFolderWatcher();
             return;
-        _window!.ViewModel.Search.PrewarmDirectoryListing(scope);
+        }
+        window.ViewModel.Search.PrewarmDirectoryListing(scope);
         WatchFolder(scope);
     }
 
@@ -292,6 +293,7 @@ public class InlineSearchManager : IDisposable
             // InlineSearchWindowSummonSupport.Create), which nulls the cached window without ever reaching the
             // reset below. The hook flags must not outlive the card: a stale IsInlineSearchVisible keeps the
             // hook swallowing Enter/Backspace/IME keys in windows whose text input it does not recognize.
+            DisposeFolderWatcher();
             ResetHookState();
             return;
         }
@@ -348,6 +350,8 @@ public class InlineSearchManager : IDisposable
         // rectangle -- see WindowParking.
         win.RestoreKeyboardLayout();
         win.Hide();
+        DisposeFolderWatcher();
+        win.ViewModel.Search.InvalidateDirectoryListing(null);
         WindowParking.Park(win);
         // Hand the foreground back to the window the card was docked to. Hiding a foreground window makes
         // the OS pick whatever comes next in z-order, and the next window in z-order is not necessarily

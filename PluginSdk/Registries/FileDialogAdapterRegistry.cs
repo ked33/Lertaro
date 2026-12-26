@@ -42,15 +42,11 @@ public static class FileDialogAdapterRegistry
 
     public static IFileDialogAdapter? GetMatchingAdapter(IntPtr hwnd, string className, string processName)
     {
-        lock (Adapters)
+        // UI Automation and plugin code may block. Take a snapshot before entering either.
+        foreach (var adapter in GetAdapters())
         {
-            foreach (var adapter in Adapters)
-            {
-                if (FilterFunc(adapter) && adapter.CanHandle(hwnd, className, processName))
-                {
-                    return IsCaptionExcluded(hwnd, processName) ? null : adapter;
-                }
-            }
+            if (adapter.MatchWindow(hwnd, className, processName) is { } match)
+                return IsCaptionExcluded(hwnd, processName) ? null : match;
         }
         return null;
     }
@@ -81,21 +77,8 @@ public static class FileDialogAdapterRegistry
     /// <summary>
     /// Retrieves only active (enabled) adapters.
     /// </summary>
-    public static IReadOnlyList<IFileDialogAdapter> GetAdapters()
-    {
-        lock (Adapters)
-        {
-            var active = new List<IFileDialogAdapter>();
-            foreach (var a in Adapters)
-            {
-                if (FilterFunc(a))
-                {
-                    active.Add(a);
-                }
-            }
-            return active;
-        }
-    }
+    public static IReadOnlyList<IFileDialogAdapter> GetAdapters() =>
+        GetAllAdapters().Where(FilterFunc).ToArray();
 
     /// <summary>
     /// Retrieves all registered adapters, regardless of enabled status.

@@ -14,301 +14,140 @@ internal sealed class ExplorerWindowClassifier
     private readonly ExplorerTracker _tracker;
     private readonly FileDialogNavigationTracker _dialogTracker;
 
-    // ExplorerTracker's own WinEvent hooks run on a dedicated thread (HookProcess's _trackerThread),
-    // separate from the WH_KEYBOARD_LL keyboard hook's thread -- and KeyboardHookService now also calls
-    // into CheckActiveWindow (via ExplorerTracker.ReclassifyActiveWindow) as a self-correction when its
-    // synchronous, per-keystroke foreground check disagrees with the tracker's last-known state. Without
-    // this, those two threads could both be mutating the tracker's unsynchronized fields
-    // (ActiveHwnd/IsActiveWindowDialog/ActiveAdapter/LastPath/...) concurrently.
-    private readonly object _lock;
+    private long _generation;
+    internal const int DefaultPluginTimeoutMs = 2000;
 
     public ExplorerWindowClassifier(ExplorerTracker tracker, FileDialogNavigationTracker dialogTracker)
     {
         _tracker = tracker;
         _dialogTracker = dialogTracker;
-        _lock = tracker.StateLock;
     }
 
-    // Default plugin-read budget for tracker-owned threads (WinEvent tracker, poller): long enough for
-    // a healthy Explorer COM path read on a cold cache, short enough that a hung plugin cannot hold the
-    // tracker lock forever. The LL hook path passes a much tighter budget -- see ExplorerTracker.
-    internal const int DefaultPluginTimeoutMs = 2000;
+    internal void Invalidate() => Interlocked.Increment(ref _generation);
 
-    public void CheckActiveWindow(IntPtr hwnd)
-        => CheckActiveWindow(hwnd, Timeout.Infinite, DefaultPluginTimeoutMs);
-
-    // lockWaitMs bounds how long the caller waits for the tracker lock; pluginTimeoutMs bounds each
-    // plugin adapter/collector read inside. The LL keyboard hook thread uses both bounds: a stall past
-    // LowLevelHooksTimeout gets the hook silently dropped by Windows, so it skips a contended lock
-    // (the WinEvent tracker remains authoritative) and never waits long on plugin I/O.
-    public void CheckActiveWindow(IntPtr hwnd, int lockWaitMs, int pluginTimeoutMs)
+    // Probe without holding StateLock. A newer foreground, including A -> B -> A, invalidates a
+    // slow answer. Only the short commit is serialized with Quick Switch and the IPC mirror.
+    public bool CheckActiveWindow(IntPtr hwnd, int lockWaitMs = Timeout.Infinite, int pluginTimeoutMs = DefaultPluginTimeoutMs)
     {
-        if (hwnd == IntPtr.Zero) return;
-
-        if (!Monitor.TryEnter(_lock, lockWaitMs))
-        {
-            Logger.Log("[ExplorerTracker] Reclassification skipped: tracker lock busy.", LogLevel.Debug);
-            return;
-        }
+        if (hwnd == IntPtr.Zero || ExplorerFocusChangeFilter.IsIgnored(_tracker, hwnd)) return false;
+        var generation = Interlocked.Increment(ref _generation);
+        var pid = _tracker.WindowProcessId(hwnd);
+        var budget = TimeSpan.FromMilliseconds(pluginTimeoutMs);
+        bool Current() => generation == Volatile.Read(ref _generation) && pid != 0
+            && _tracker.WindowProcessId(hwnd) == pid && ExplorerNativeHooks.GetForegroundWindow() == hwnd;
 
         try
         {
-            if (_tracker.IsActiveWindowDialog && _tracker.ActiveHwnd != IntPtr.Zero && !ExplorerNativeHooks.IsWindow(_tracker.ActiveHwnd))
+            var dialog = FindMatchingDialogWindow(hwnd, pluginTimeoutMs, out var adapter);
+            if (!Current()) return false;
+            var root = dialog != IntPtr.Zero ? dialog : ExplorerNativeHooks.GetAncestor(hwnd, ExplorerNativeHooks.GA_ROOTOWNER);
+            if (root == IntPtr.Zero) root = hwnd;
+            var desktop = ExplorerNativeHooks.IsDesktopWindow(root, out var cls);
+            var process = _tracker.GetProcessName(root);
+            var rootPid = _tracker.WindowProcessId(root);
+            var title = new StringBuilder(256);
+            ExplorerNativeHooks.GetWindowText(root, title, title.Capacity);
+            string? path = null, providerScope = null;
+            IInlineSearchAdapter? inline = null;
+            IActivePathCollector? collector = null;
+            var timedOut = false;
+
+            if (adapter != null)
             {
-                _tracker.Deactivate();
-            }
-
-            if (ExplorerFocusChangeFilter.IsIgnored(_tracker, hwnd))
-                return;
-
-            var dialogHwnd = FindMatchingDialogWindow(hwnd, pluginTimeoutMs, out var adapter);
-            if (dialogHwnd != IntPtr.Zero && adapter != null)
-            {
-                TrackFileDialogWindow(dialogHwnd, TimeSpan.FromMilliseconds(pluginTimeoutMs));
-                return;
-            }
-
-            var rootHwnd = ExplorerNativeHooks.GetAncestor(hwnd, ExplorerNativeHooks.GA_ROOTOWNER);
-            if (rootHwnd == IntPtr.Zero) rootHwnd = hwnd;
-
-            var isDesktop = ExplorerNativeHooks.IsDesktopWindow(rootHwnd, out var windowClassName);
-            if (Logger.IsEnabled(LogLevel.Debug))
-                Logger.Log($"[ExplorerTracker] Active window: HWND=0x{hwnd:X}, Root=0x{rootHwnd:X}, Class={windowClassName}, isDesktop={isDesktop}", LogLevel.Debug);
-
-            // Resolve the actual focused control handle inside the active window's thread
-            var focusedHwnd = IntPtr.Zero;
-            var activeClassName = string.Empty;
-            try
-            {
-                var threadId = KeyboardNativeMethods.GetWindowThreadProcessId(rootHwnd, out _);
-                var guiInfo = new KeyboardNativeMethods.GUITHREADINFO();
-                guiInfo.cbSize = System.Runtime.InteropServices.Marshal.SizeOf(guiInfo);
-                if (KeyboardNativeMethods.GetGUIThreadInfo(threadId, ref guiInfo) && guiInfo.hwndFocus != IntPtr.Zero)
+                (IInlineSearchAdapter Adapter, IntPtr Hwnd)? remembered;
+                lock (_tracker.StateLock)
                 {
-                    focusedHwnd = guiInfo.hwndFocus;
-                    var sbActiveCls = new StringBuilder(256);
-                    KeyboardNativeMethods.GetClassName(focusedHwnd, sbActiveCls, sbActiveCls.Capacity);
-                    activeClassName = sbActiveCls.ToString();
+                    remembered = root != _tracker.LastActiveHwnd && !_tracker.IsActiveWindowExplorer
+                        ? _tracker.LastPathProvider : null;
                 }
-            }
-            catch { }
-
-            if (focusedHwnd == IntPtr.Zero)
-            {
-                focusedHwnd = hwnd;
-                var sbActiveCls = new StringBuilder(256);
-                ExplorerNativeHooks.GetClassName(hwnd, sbActiveCls, sbActiveCls.Capacity);
-                activeClassName = sbActiveCls.ToString();
-            }
-
-            var processName = _tracker.GetProcessName(rootHwnd);
-
-            // Delegate active path collection to registered plugins
-            var collectors = ActivePathCollectorRegistry.GetCollectors();
-            var handledByPlugin = false;
-
-            foreach (var collector in collectors)
-            {
-                try
-                {
-                    if (collector.CanHandle(rootHwnd, windowClassName, processName))
-                    {
-                        // Capture identity before a newly opened manager can return an empty path.
-                        if (ExplorerNativeHooks.GetForegroundWindow() == rootHwnd
-                            && !ExplorerNativeHooks.IsDesktopWindow(rootHwnd, out _))
-                            _dialogTracker.SetSource(rootHwnd);
-                        // Bounded dispatch: plugin code can hang in cross-process COM calls, and
-                        // this runs under the tracker lock (the LL hook thread contends on it).
-                        // A timeout keeps the last known path instead of wiping it -- a hung read
-                        // says nothing about the path actually being gone.
-                        var pluginReadTimeout = TimeSpan.FromMilliseconds(pluginTimeoutMs);
-                        var activePath = ExplorerStaInvoker.RunOnStaWithTimeout(
-                            () => collector.TryGetPath(focusedHwnd, activeClassName, rootHwnd, windowClassName, processName),
-                            (string?)null, pluginReadTimeout, out var collectorTimedOut);
-                        // Classification now runs off the WinEvent thread. A late COM answer must not
-                        // publish the window the user already left as the current source or dialog.
-                        if (ExplorerNativeHooks.GetForegroundWindow() != hwnd) return;
-                        handledByPlugin = true;
-                        _tracker.ActiveHwnd = rootHwnd;
-                        _tracker.IsExplorerOrDesktopActive = true;
-                        _tracker.IsDesktop = isDesktop;
-                        _tracker.IsActiveWindowDialog = false;
-                        _tracker.IsActiveWindowExplorer = !isDesktop && (_tracker.ActiveInlineAdapter?.IsFileExplorer ?? false);
-                        _tracker.LastActiveExplorerClassName = windowClassName;
-
-                        if (rootHwnd != _tracker.LastActiveHwnd)
-                        {
-                            _tracker.LastActiveHwnd = rootHwnd;
-                            var windowTitle = new StringBuilder(256);
-                            ExplorerNativeHooks.GetWindowText(rootHwnd, windowTitle, windowTitle.Capacity);
-                            _tracker.RaiseExplorerActivated(rootHwnd, windowTitle.ToString(), windowClassName, isDesktop);
-                        }
-
-                        if (!collectorTimedOut)
-                        {
-                            if (!string.IsNullOrEmpty(activePath))
-                            {
-                                // The desktop reports a path like any Explorer window, but it is not a file manager, so it must not become
-                                // the folder the user was working in -- Quick Switch reads this memory when no provider window is
-                                // known. Judged from the window, never by comparing paths.
-                                if (!isDesktop && _dialogTracker.LastActiveExplorerPath != activePath)
-                                    _dialogTracker.SetLastActiveExplorerPath(activePath);
-
-                                // Remember the provider while it is the active window: that is when its scope
-                                // is still readable, and a folder that did not move is no reason to forget it.
-                                // The path travels with it: Quick Switch picks among these windows by which one
-                                // shares the dialog's process, and an entry without a folder cannot be chosen.
-                                _tracker.RememberPathProvider(_tracker.ActiveInlineAdapter, rootHwnd, activePath);
-
-                                if (activePath != _tracker.LastPath)
-                                {
-                                    _tracker.UpdatePath(activePath, isDesktop);
-                                }
-                            }
-                            else if (!string.IsNullOrEmpty(_tracker.LastPath))
-                            {
-                                _tracker.UpdatePath(string.Empty, isDesktop);
-                            }
-                        }
-                        break;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Logger.Log($"[ExplorerTracker] Error invoking active path collector '{collector.Name}': {ex.Message}", LogLevel.Error);
-                }
-            }
-
-            if (handledByPlugin)
-            {
-                return;
-            }
-
-            var matchedAdapter = FileDialogAdapterRegistry.GetMatchingAdapter(rootHwnd, windowClassName, processName);
-            if (matchedAdapter != null)
-            {
-                _tracker.IsExplorerOrDesktopActive = true;
-                _tracker.IsDesktop = false;
-                _tracker.ActiveHwnd = rootHwnd;
-                _tracker.IsActiveWindowExplorer = false;
+                if (remembered is { } provider && ExplorerNativeHooks.IsWindow(provider.Hwnd))
+                    providerScope = ExplorerStaInvoker.RunOnStaWithTimeout(
+                        () => provider.Adapter.GetSearchScope(provider.Hwnd), null, budget);
+                path = ExplorerStaInvoker.RunOnStaWithTimeout(() => adapter.GetCurrentPath(root), null, budget);
             }
             else
             {
-                var matchedInlineAdapter = InlineSearchAdapterRegistry.GetMatchingAdapter(rootHwnd, windowClassName, processName);
-                if (matchedInlineAdapter != null)
+                if (root != hwnd)
+                    adapter = ExplorerStaInvoker.RunOnStaWithTimeout(
+                        () => FileDialogAdapterRegistry.GetMatchingAdapter(root, cls, process), null, budget);
+                if (adapter == null)
                 {
-                    _tracker.IsExplorerOrDesktopActive = false;
-                    _tracker.IsDesktop = false;
-                    _tracker.IsActiveWindowExplorer = false;
-                    _tracker.ActiveHwnd = rootHwnd;
-                    _tracker.RememberPathProvider(matchedInlineAdapter, rootHwnd);
-
-                    if (rootHwnd != _tracker.LastActiveHwnd)
+                    inline = ExplorerStaInvoker.RunOnStaWithTimeout(
+                        () => InlineSearchAdapterRegistry.GetMatchingAdapter(root, cls, process), null, budget);
+                    collector = ExplorerStaInvoker.RunOnStaWithTimeout(() => ActivePathCollectorRegistry.GetCollectors()
+                        .FirstOrDefault(c => c.CanHandle(root, cls, process)), null, budget);
+                    if (collector != null && Current())
                     {
-                        _tracker.LastActiveHwnd = rootHwnd;
-                        var windowTitle = new StringBuilder(256);
-                        ExplorerNativeHooks.GetWindowText(rootHwnd, windowTitle, windowTitle.Capacity);
-                        _tracker.RaiseExplorerActivated(rootHwnd, windowTitle.ToString(), windowClassName, false);
+                        // Record the identity even when the first read has no path yet.
+                        if (!desktop && root == hwnd) _dialogTracker.SetSource(root);
+                        path = ExplorerStaInvoker.RunOnStaWithTimeout(
+                            () => ReadCollector(collector, root, cls, process), null, budget, out timedOut);
                     }
+                }
+            }
+
+            if (!Monitor.TryEnter(_tracker.StateLock, lockWaitMs)) return false;
+            try
+            {
+                if (!Current() || rootPid == 0 || _tracker.WindowProcessId(root) != rootPid) return false;
+                if (adapter == null && collector == null && inline == null)
+                {
+                    if (!_tracker.IsActiveWindowDialog ||
+                        (!ExplorerWindowRelationshipHelper.IsDescendantOrOwned(_tracker.ActiveHwnd, hwnd) && !IsImeWindow(hwnd)))
+                        _tracker.Deactivate();
+                    return false;
+                }
+
+                if (adapter != null && _tracker.IsActiveWindowExplorer && !_tracker.IsDesktop)
+                    _tracker.RememberPathProvider(_tracker.ActiveInlineAdapter, _tracker.ActiveHwnd);
+                _tracker.IsDesktop = desktop;
+                _tracker.IsExplorerOrDesktopActive = adapter != null || collector != null;
+                _tracker.ApplyWindow(root, new(process, adapter, inline));
+                if (adapter == null) _tracker.LastActiveExplorerClassName = cls;
+                if (_tracker.LastActiveHwnd != root)
+                {
+                    _tracker.LastActiveHwnd = root;
+                    _tracker.RaiseExplorerActivated(root, title.ToString(), cls, desktop);
+                }
+
+                if (adapter != null)
+                {
+                    _dialogTracker.HandleDialogSeen(root);
+                    if (!string.IsNullOrEmpty(path)) _tracker.LastPath = path;
+                    _tracker.RaisePathProviderScope(providerScope);
+                    _tracker.RaisePathCaptured(_tracker.LastPath ?? string.Empty, false, true);
                 }
                 else
                 {
-                    if (_tracker.IsActiveWindowDialog && _tracker.ActiveHwnd != IntPtr.Zero)
+                    if (!desktop)
                     {
-                        var fgHwnd = ExplorerNativeHooks.GetForegroundWindow();
-                        if (ExplorerWindowRelationshipHelper.IsDescendantOrOwned(_tracker.ActiveHwnd, fgHwnd) || IsImeWindow(fgHwnd))
-                        {
-                            return;
-                        }
+                        _tracker.RememberPathProvider(inline, root, path);
+                        if (!timedOut) _dialogTracker.SetLastActiveExplorerPath(path);
                     }
-                    _tracker.Deactivate();
+                    if (collector != null && !timedOut && (path ?? string.Empty) != _tracker.LastPath)
+                        _tracker.UpdatePath(path ?? string.Empty, desktop);
                 }
+                return !string.IsNullOrEmpty(path);
             }
+            finally { Monitor.Exit(_tracker.StateLock); }
         }
         catch (Exception ex)
         {
             _tracker.RaiseError(ex.Message);
-        }
-        finally
-        {
-            Monitor.Exit(_lock);
+            return false;
         }
     }
 
-    private void TrackFileDialogWindow(IntPtr mainDialog, TimeSpan pluginReadTimeout)
+    private static string? ReadCollector(IActivePathCollector collector, IntPtr root, string className, string process)
     {
-        var previousWasPathProvider = !_tracker.IsDesktop && !_tracker.IsActiveWindowDialog
-            && (_tracker.ActiveInlineAdapter?.IsFileExplorer ?? false);
-        // Capture the actual departing provider before ActiveHwnd selects the dialog's adapters.
-        var providerAdapter = previousWasPathProvider ? _tracker.ActiveInlineAdapter : null;
-        var providerHwnd = _tracker.ActiveHwnd;
-        _tracker.IsExplorerOrDesktopActive = true;
-        _tracker.IsDesktop = false;
-        _tracker.ActiveHwnd = mainDialog;
-
-        if (previousWasPathProvider) _tracker.RememberPathProvider(providerAdapter, providerHwnd);
-
-        // A dialog that stays foreground keeps being classified: its title changes when the user navigates
-        // inside it, and focus moves inside it. So the provider read and the activation event below share one
-        // condition -- this is an activation the tracker has not announced yet. Deactivate clears the handle,
-        // which is what keeps a recycled one from looking like an activation already announced.
-        var isNewActivation = mainDialog != _tracker.LastActiveHwnd;
-
-        // The folder the user is browsing belongs to the path provider, not to the dialog, and Quick Switch
-        // reads it from the App's mirror tracker. While the window that just gave way to the dialog IS that
-        // provider, its folder already reached the App through the ordinary path events. The case that reaches
-        // nobody is the fallback -- two file managers open, or focus passing through an unrelated window on
-        // its way to the dialog -- so read the remembered provider and publish what it shows now.
-        //
-        // Once per activation, because the read is a cross-process call under the tracker lock and a folder
-        // that did not move is not worth either: re-publishing it puts the file manager behind the dialog
-        // into the mirror's LastPath and the card's search scope, which belong to the dialog. IsWindow first,
-        // since a read aimed at a handle nobody owns any more answers for whatever holds it now -- and an
-        // adapter that reports nothing for it publishes nothing (see RaisePathProviderScope).
-        var remembered = _tracker.LastPathProvider;
-        string? providerScope = null;
-        if (isNewActivation && !previousWasPathProvider && remembered is { } provider
-            && ExplorerNativeHooks.IsWindow(provider.Hwnd))
-            providerScope = ExplorerStaInvoker.RunOnStaWithTimeout(
-                () => provider.Adapter.GetSearchScope(provider.Hwnd), null, pluginReadTimeout);
-
-        _dialogTracker.HandleDialogSeen(mainDialog);
-
-        // Bounded dispatch (see the collector loop above). On timeout the null fallback flows into the
-        // keep-last-known branch below, matching the empty-result handling.
-        var activePath = ExplorerStaInvoker.RunOnStaWithTimeout(
-            () => _tracker.ActiveAdapter?.GetCurrentPath(mainDialog), null, pluginReadTimeout);
-        if (ExplorerNativeHooks.GetForegroundWindow() != mainDialog) return;
-        if (string.IsNullOrEmpty(activePath))
-        {
-            // The adapter couldn't determine a path (e.g. FolderBrowserDialogAdapter always returns
-            // null -- SHBrowseForFolder has no safe way to query the current selection externally).
-            // Keep showing whatever was last known instead of resetting the search scope to nothing.
-            activePath = _tracker.LastPath ?? string.Empty;
-        }
-        _tracker.LastPath = activePath;
-
-        var windowTitle = new StringBuilder(256);
-        ExplorerNativeHooks.GetWindowText(mainDialog, windowTitle, windowTitle.Capacity);
-
-        var sbCls2 = new StringBuilder(256);
-        ExplorerNativeHooks.GetClassName(mainDialog, sbCls2, sbCls2.Capacity);
-
-        if (isNewActivation)
-        {
-            _tracker.LastActiveHwnd = mainDialog;
-            _tracker.RaiseExplorerActivated(mainDialog, windowTitle.ToString(), sbCls2.ToString(), false);
-        }
-
-        // After the activation event, deliberately: for a dialog host the App closes the card and makes a
-        // fresh one with an empty box, so a provider folder that arrives before that is handed to a card about
-        // to be thrown away, and the search it triggers runs against the file manager instead of the dialog.
-        _tracker.RaisePathProviderScope(providerScope);
-
-        // The dialog's own folder is what the inline list searches while the dialog is up, so it goes out
-        // flagged as a dialog path: a mirror only replaces its last-browsed path for a non-dialog one, which
-        // is the distinction Quick Switch depends on.
-        _tracker.RaisePathCaptured(_tracker.LastPath, false, true);
+        var info = new KeyboardNativeMethods.GUITHREADINFO();
+        info.cbSize = System.Runtime.InteropServices.Marshal.SizeOf(info);
+        var thread = KeyboardNativeMethods.GetWindowThreadProcessId(root, out _);
+        var focused = KeyboardNativeMethods.GetGUIThreadInfo(thread, ref info) && info.hwndFocus != IntPtr.Zero
+            ? info.hwndFocus : root;
+        var name = new StringBuilder(256);
+        KeyboardNativeMethods.GetClassName(focused, name, name.Capacity);
+        return collector.TryGetPath(focused, name.ToString(), root, className, process);
     }
 
     private IntPtr FindMatchingDialogWindow(IntPtr hwnd, int pluginTimeoutMs, out IFileDialogAdapter? adapter)

@@ -65,14 +65,26 @@ public class WinRARExtractDialogAdapter : IFileDialogAdapter
     // mapped without elevation can come back "doesn't exist" even for a perfectly real file. Resolving once,
     // in the process that can actually see it, is strictly more correct than any local fallback here.
     public bool NavigateTo(IntPtr hwnd, string targetPath)
+        => NavigateTo(hwnd, targetPath, CancellationToken.None);
+
+    public bool NavigateTo(IntPtr hwnd, string targetPath, CancellationToken token)
     {
+        if (token.IsCancellationRequested) return false;
         var edit = WinRARDialogInterop.FindPathEdit(hwnd);
         if (edit == IntPtr.Zero) return false;
 
         var result = WinRARDialogInterop.SetText(edit, targetPath);
-        if (result)
+        if (result && !token.IsCancellationRequested)
             WinRARDialogInterop.ClickDisplayButton(hwnd);
-        return result;
+        return result && !token.IsCancellationRequested;
+    }
+
+    public DialogNavigationResult NavigateWithResult(IntPtr hwnd, string targetPath, CancellationToken token, WaitHandle changed)
+    {
+        if (token.IsCancellationRequested) return DialogNavigationResult.Cancelled;
+        var sent = NavigateTo(hwnd, targetPath, token);
+        return token.IsCancellationRequested ? DialogNavigationResult.Cancelled
+            : sent ? DialogNavigationResult.Submitted : DialogNavigationResult.NotReady;
     }
 
     // Returns the whole dialog's bounds, not just the (single-line, ~27px-tall) path ComboBox's own rect:

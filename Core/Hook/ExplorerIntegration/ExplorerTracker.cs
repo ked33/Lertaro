@@ -182,53 +182,55 @@ public class ExplorerTracker : IDisposable
         get => _activeHwnd;
         set
         {
-            _activeHwnd = value;
-            RefreshActiveWindowAdapters();
+            _classifier.Invalidate();
+            var match = ProbeWindow(value);
+            lock (StateLock) ApplyWindow(value, match);
         }
     }
 
-    /// <summary>Re-evaluates the cached adapters after settings or component enablement changes.</summary>
+    internal readonly record struct WindowMatch(string Process, IFileDialogAdapter? Dialog, IInlineSearchAdapter? Inline);
+
+    private WindowMatch ProbeWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return default;
+        var name = new StringBuilder(256);
+        ExplorerNativeHooks.GetClassName(hwnd, name, name.Capacity);
+        var cls = name.ToString();
+        var process = GetProcessName(hwnd);
+        var budget = TimeSpan.FromMilliseconds(ExplorerWindowClassifier.DefaultPluginTimeoutMs);
+        var dialog = MatchFileDialogAdapter(hwnd, cls, process, budget);
+        var inline = dialog == null ? ExplorerStaInvoker.RunOnStaWithTimeout(
+            () => InlineSearchAdapterRegistry.GetMatchingAdapter(hwnd, cls, process),
+            (IInlineSearchAdapter?)null, budget) : null;
+        return new(process, dialog, inline);
+    }
+
+    // Only publish already resolved adapters under StateLock. Probes may enter a busy host.
+    internal void ApplyWindow(IntPtr hwnd, WindowMatch match)
+    {
+        _rederivedFor = IntPtr.Zero;
+        _activeHwnd = hwnd;
+        ActiveAdapter = match.Dialog;
+        ActiveInlineAdapter = match.Inline;
+        ActiveProcessName = match.Process ?? string.Empty;
+        _isActiveWindowDialog = match.Dialog != null;
+        Volatile.Write(ref _matchedDialogHwnd, _isActiveWindowDialog ? hwnd : IntPtr.Zero);
+        IsActiveWindowExplorer = !IsDesktop && match.Inline?.IsFileExplorer == true;
+        if (Logger.IsEnabled(LogLevel.Debug))
+            Logger.Log($"[ExplorerTracker] Adapters for 0x{hwnd:x}: dialog={match.Dialog?.GetType().Name ?? "none"}, "
+                + $"inline={match.Inline?.GetType().Name ?? "none"} (process={ActiveProcessName})", LogLevel.Debug);
+    }
+
     public void RefreshActiveWindowAdapters()
     {
-        Volatile.Write(ref _matchedDialogHwnd, IntPtr.Zero);
-        _rederivedFor = IntPtr.Zero;
-        if (_activeHwnd == IntPtr.Zero)
+        var hwnd = ActiveHwnd;
+        var pid = WindowProcessId(hwnd);
+        _classifier.Invalidate();
+        var match = ProbeWindow(hwnd);
+        lock (StateLock)
         {
-            ActiveAdapter = null;
-            _isActiveWindowDialog = false;
-            ActiveInlineAdapter = null;
-            IsActiveWindowExplorer = false;
-            ActiveProcessName = string.Empty;
-            return;
+            if (ActiveHwnd == hwnd && WindowProcessId(hwnd) == pid) ApplyWindow(hwnd, match);
         }
-
-        var sbClass = new StringBuilder(256);
-        ExplorerNativeHooks.GetClassName(_activeHwnd, sbClass, sbClass.Capacity);
-        var className = sbClass.ToString();
-        var processName = GetProcessName(_activeHwnd);
-        ActiveProcessName = processName;
-        var budget = TimeSpan.FromMilliseconds(ExplorerWindowClassifier.DefaultPluginTimeoutMs);
-        var hwnd = _activeHwnd;
-
-        ActiveAdapter = MatchFileDialogAdapter(hwnd, className, processName, budget);
-        _isActiveWindowDialog = ActiveAdapter != null;
-        if (_isActiveWindowDialog) Volatile.Write(ref _matchedDialogHwnd, hwnd);
-        ActiveInlineAdapter = ExplorerStaInvoker.RunOnStaWithTimeout(
-            () => InlineSearchAdapterRegistry.GetMatchingAdapter(hwnd, className, processName),
-            (IInlineSearchAdapter?)null, budget);
-        IsActiveWindowExplorer = !IsDesktop && (ActiveInlineAdapter?.IsFileExplorer ?? false);
-
-        // Worth its line: which adapter WON is the answer every geometry and folder-scope question is asked
-        // of, and nothing else said it out loud. Three reports about where the card landed, and the two
-        // adapters that divide the common dialogs on a child window built after the dialog appeared, were
-        // both invisible from outside the process.
-        // Asked before the message is built: this runs on every activation, and the active window changes
-        // constantly. Logger.Log would discard the line either way, but only after the interpolation ran.
-        if (Logger.IsEnabled(LogLevel.Debug))
-            Logger.Log(
-                $"[ExplorerTracker] Adapters for 0x{hwnd:x}: dialog={ActiveAdapter?.GetType().Name ?? "none"}, "
-                + $"inline={ActiveInlineAdapter?.GetType().Name ?? "none"} (class={className}, process={processName})",
-                LogLevel.Debug);
     }
 
     // Bounded, like every other plugin read in this file's callers. An adapter's CanHandle is a
@@ -292,7 +294,8 @@ public class ExplorerTracker : IDisposable
                 // torn down answers "not a file dialog" to a re-read, and adopting that would take the card
                 // away from under a user who is still looking at it, while RefreshActiveWindowAdapters is
                 // the right place to make that call.
-                if (fresh is null || ReferenceEquals(fresh, held)) continue;
+                if (fresh is null || (fresh.GetType() == held?.GetType()
+                    && fresh.TargetIsFolderOnly == held.TargetIsFolderOnly)) continue;
 
                 lock (StateLock)
                 {
@@ -392,12 +395,13 @@ public class ExplorerTracker : IDisposable
         // keyboard hook thread and (in the App process) the IPC mirror all touch these fields, and
         // a torn combination -- new window's hwnd with the old window's dialog flag -- briefly
         // pointed Quick Switch and inline search at the wrong window.
+        _classifier.Invalidate();
+        var match = ProbeWindow(hwnd);
         lock (StateLock)
         {
-            ActiveHwnd = hwnd;
             IsExplorerOrDesktopActive = true;
             IsDesktop = isDesktop;
-            IsActiveWindowExplorer = ActiveInlineAdapter?.IsFileExplorer ?? false;
+            ApplyWindow(hwnd, match);
             if (!IsActiveWindowDialog)
             {
                 LastActiveExplorerClassName = className;
@@ -426,6 +430,7 @@ public class ExplorerTracker : IDisposable
 
     // The keyboard callback must not wait for classification or the tracker's StateLock.
     public void RequestActiveWindowRefresh() => _windowEvents.RunWhenQuiet();
+    internal void NotifyModifierRelease() => _dialogTracker.NotifyChange(ActiveHwnd);
     public void RequestDialogNavigation(IntPtr hwnd, string? path = null, bool restoreFocus = false) => _dialogTracker.RequestNavigation(hwnd, path, restoreFocus);
     public bool RequestQuickSwitch()
     {
@@ -469,7 +474,7 @@ public class ExplorerTracker : IDisposable
                 RederiveActiveDialogAdapterIfStale();
             }
 
-            if (!pathIsDialog) { _dialogTracker.SetLastActiveExplorerPath(path); RefreshProviderPath(_activeHwnd, path); }
+            if (!pathIsDialog && !isDesktop) { _dialogTracker.SetLastActiveExplorerPath(path); RefreshProviderPath(_activeHwnd, path); }
             RaisePathCaptured(path, isDesktop, pathIsDialog);
         }
     }
@@ -492,7 +497,11 @@ public class ExplorerTracker : IDisposable
             if (!_isRunning) return;
             var foreground = ExplorerNativeHooks.GetForegroundWindow();
             var foregroundChanged = Interlocked.Exchange(ref _foregroundReadPending, 0) != 0;
-            if (foregroundChanged || foreground != ActiveHwnd) _classifier.CheckActiveWindow(foreground);
+            if ((foregroundChanged || foreground != ActiveHwnd) && _classifier.CheckActiveWindow(foreground))
+            {
+                _pathPoller.NoteClassificationRead(foreground);
+                return;
+            }
             if (!_isRunning) return;
             var eventType = foregroundChanged
                 ? ExplorerNativeHooks.EVENT_SYSTEM_FOREGROUND : ExplorerNativeHooks.EVENT_OBJECT_FOCUS;
@@ -546,7 +555,6 @@ public class ExplorerTracker : IDisposable
         _dialogTracker.ObserveForeground(ExplorerNativeHooks.GetForegroundWindow());
         Interlocked.Exchange(ref _foregroundReadPending, 1);
         _windowEvents.RunWhenQuiet();
-        _classifier.CheckActiveWindow(ExplorerNativeHooks.GetForegroundWindow());
         // The window in front right now is the App that just started, so nothing has read a file manager's
         // folder yet and the first Ctrl+G would do nothing (see ExplorerPathSeeder).
         //
@@ -567,13 +575,17 @@ public class ExplorerTracker : IDisposable
         if (_hFocusHook != IntPtr.Zero) { ExplorerNativeHooks.UnhookWinEvent(_hFocusHook); _hFocusHook = IntPtr.Zero; }
         if (_hDestroyHook != IntPtr.Zero) { ExplorerNativeHooks.UnhookWinEvent(_hDestroyHook); _hDestroyHook = IntPtr.Zero; }
         _winEventDelegate = null;
-        LastPath = null;
-        LastActiveHwnd = IntPtr.Zero;
-        IsExplorerOrDesktopActive = false;
-        IsDesktop = false;
-        ActiveHwnd = IntPtr.Zero;
-        _dialogTracker.Clear();
-        _pathProviders.Clear();
+        lock (StateLock)
+        {
+            _classifier.Invalidate();
+            LastPath = null;
+            LastPathProvider = null;
+            LastActiveHwnd = IntPtr.Zero;
+            IsExplorerOrDesktopActive = IsDesktop = false;
+            ApplyWindow(IntPtr.Zero, default);
+            _dialogTracker.Clear();
+            _pathProviders.Clear();
+        }
         Logger.Log("[ExplorerTracker] Stopped.");
     }
 
@@ -659,11 +671,14 @@ public class ExplorerTracker : IDisposable
             if (idObject == 0 && idChild == 0) _dialogTracker.ForgetWindow(hwnd);
             return;
         }
+        if (IsActiveWindowDialog && eventType is ExplorerNativeHooks.EVENT_OBJECT_FOCUS or ExplorerNativeHooks.EVENT_OBJECT_NAMECHANGE)
+            _dialogTracker.NotifyChange(FileDialogNavigationNative.Root(hwnd));
         // Recent-folder capture also needs client/list focus events (OBJID_CLIENT), particularly tabs.
         _recentFolders.Observe(eventType, hwnd);
         if (idObject != 0) return;
         if (eventType == ExplorerNativeHooks.EVENT_SYSTEM_FOREGROUND)
         {
+            _classifier.Invalidate();
             _dialogTracker.ObserveForeground(hwnd);
             Interlocked.Exchange(ref _foregroundReadPending, 1);
             _windowEvents.RunWhenQuiet();
@@ -694,7 +709,9 @@ public class ExplorerTracker : IDisposable
         {
             var wasActive = IsExplorerOrDesktopActive;
             IsExplorerOrDesktopActive = IsDesktop = IsActiveWindowDialog = IsActiveWindowExplorer = false;
-            ActiveHwnd = LastActiveHwnd = IntPtr.Zero;
+            _classifier.Invalidate();
+            LastActiveHwnd = IntPtr.Zero;
+            ApplyWindow(IntPtr.Zero, default);
             LastPath = null;
             if (wasActive) OnExplorerDeactivated?.Invoke();
         }

@@ -3,19 +3,7 @@ namespace Lertaro.App.ViewModels.Search;
 // Owns the one-level folder listings for one inline-search window, so the walk that scales with the
 // folder's size happens once per folder instead of once per keystroke (and per streaming paint).
 //
-// A big folder was the reported case: with no cache, EVERY keystroke re-walked it, so the results for the
-// first character only appeared after the whole folder had been enumerated. The walk is now started as
-// soon as the window knows its folder -- which happens when Explorer is navigated to or a file dialog is
-// activated, i.e. while the user has not typed yet -- and the first character then matches against a
-// listing that is already there.
-//
-// Keyed by folder, not a single slot: navigating B and back to A is ordinary use, and a one-slot cache
-// would re-walk A exactly when the user returns to it.
-//
-// Per-window (held by SearchExecutionEngine, which lives exactly as long as the window), so a listing can
-// never outlive the folder context it was taken from: no cross-session staleness. A folder edited during
-// one session is not re-read, which matches how the rest of the inline path already treats a session's
-// folder as fixed.
+// A walk survives individual keystrokes but ends when the host session is released.
 internal sealed class DirectChildrenListingCache
 {
     // Deliberately small. Each listing holds up to DirectChildrenLocator.MaxExaminedEntries names with
@@ -24,6 +12,7 @@ internal sealed class DirectChildrenListingCache
     private const int MaxFolders = 4;
 
     private readonly object _gate = new();
+    private CancellationTokenSource? _session;
     private readonly Dictionary<string, Task<List<DirectChildrenLocator.Entry>>> _listings = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<string> _insertionOrder = new();
 
@@ -31,11 +20,10 @@ internal sealed class DirectChildrenListingCache
     /// The listing for <paramref name="directory"/>, walked at most once and shared by every caller.
     /// </summary>
     /// <remarks>
-    /// Sharing the in-flight walk matters on the very first character: the search pump can ask for the
+    /// Sharing the in-flight walk matters on the first demanded query: the search pump can ask for the
     /// snapshot while the walk it triggered is still running, and both must see the same one rather than
-    /// starting a second. The task is deliberately not tied to a query's token -- a superseded keystroke
-    /// must not abandon a walk the next one is waiting on; the bounded entry cap and the window's own
-    /// lifetime bound it instead.
+    /// starting a second. The task is tied to the window session rather than a query token, so a superseded
+    /// keystroke does not abandon a walk the next one is waiting on. Clear cancels it when the card parks.
     /// </remarks>
     public Task<List<DirectChildrenLocator.Entry>> GetAsync(string directory)
     {
@@ -44,7 +32,8 @@ internal sealed class DirectChildrenListingCache
             if (_listings.TryGetValue(directory, out var existing))
                 return existing;
 
-            var started = Task.Run(() => DirectChildrenLocator.Enumerate(directory, CancellationToken.None));
+            var token = (_session ??= new()).Token;
+            var started = Task.Run(() => DirectChildrenLocator.Enumerate(directory, token));
             _listings[directory] = started;
             _insertionOrder.Enqueue(directory);
 
@@ -52,6 +41,18 @@ internal sealed class DirectChildrenListingCache
                 _listings.Remove(_insertionOrder.Dequeue());
 
             return started;
+        }
+    }
+
+    internal void Clear()
+    {
+        lock (_gate)
+        {
+            _session?.Cancel();
+            _session?.Dispose();
+            _session = null;
+            _listings.Clear();
+            _insertionOrder.Clear();
         }
     }
 

@@ -180,7 +180,12 @@ public class KeyboardHookService : IDisposable
         // Always observe taps before another hotkey consumes an event. Releases never get swallowed.
         var taps = _hotkeyDetector.ProcessModifierTaps(vkCode, time, isDown,
             isInjected, !shouldDisableAllHooks, !IsQuickSearchWindowVisible, foreground);
-        if (isUp) _hotkeyDetector.OnKeyUp(vkCode);
+        if (isUp)
+        {
+            _hotkeyDetector.OnKeyUp(vkCode);
+            if (vkCode is >= 0xA0 and <= 0xA5 or >= 0x10 and <= 0x12 or 0x5B or 0x5C)
+                _explorerTracker.NotifyModifierRelease();
+        }
         if (taps.ToggleWindow) OnDoubleCtrl?.Invoke();
         if (taps.QuickSwitch) _hotkeyDetector.TryHandleQuickSwitchNavigation(true, out _);
 

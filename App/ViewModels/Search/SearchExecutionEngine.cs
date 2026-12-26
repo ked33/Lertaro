@@ -222,14 +222,7 @@ internal sealed class SearchExecutionEngine : IDisposable
         }, token);
     }
 
-    /// <summary>
-    /// Starts reading the given folder's one-level listing now, so a later inline search finds it warm.
-    /// </summary>
-    /// <remarks>
-    /// Called when the window learns its scope -- navigating Explorer, activating a file dialog -- which is
-    /// before the user has typed. The walk it starts is the part that scales with the folder's size, and
-    /// doing it here is what stops the first keystroke from paying for it.
-    /// </remarks>
+    /// <summary>Prepares the current folder once the inline card has search demand.</summary>
     public void PrewarmDirectoryListing(string? directory) => _directChildrenListing.Prewarm(directory);
 
     /// <summary>
@@ -243,6 +236,13 @@ internal sealed class SearchExecutionEngine : IDisposable
     /// </remarks>
     public void InvalidateDirectoryListing(string? directory)
     {
+        // A parked card no longer watches any directory. Release all snapshots for this session.
+        if (directory == null)
+        {
+            CancelPendingSearch();
+            _directChildrenListing.Clear();
+            return;
+        }
         _directChildrenListing.Invalidate(directory);
         _searchService.InvalidateLiveDirectory(directory);
     }

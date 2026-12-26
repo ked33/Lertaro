@@ -58,6 +58,10 @@ internal sealed class ExplorerActivePathPoller : IDisposable
         }, LocationSettleMs);
     }
 
+    // A successful classification already sampled this activation. Do not immediately ask the
+    // same adapter for a second COM/UIA read. Empty samples still use the normal retry path.
+    public void NoteClassificationRead(IntPtr hwnd) => _readFloor.NoteRead(hwnd, Environment.TickCount64);
+
     public void Poll(ExplorerTracker tracker, uint eventType, IntPtr eventHwnd)
     {
         // Every WinEvent in the session used to reach this method with its hwnd never consulted, so a
@@ -230,7 +234,11 @@ internal sealed class ExplorerActivePathPoller : IDisposable
                 TimeSpan.FromMilliseconds(ExplorerWindowClassifier.DefaultPluginTimeoutMs));
             if (worthIdentifying)
             {
-                _classifier.CheckActiveWindow(currentFg);
+                if (_classifier.CheckActiveWindow(currentFg))
+                {
+                    NoteClassificationRead(currentFg);
+                    return;
+                }
             }
         }
 

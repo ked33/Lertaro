@@ -53,7 +53,11 @@ public class BandizipExtractDialogAdapter : IFileDialogAdapter
 
     // No file-to-folder resolution here -- same TargetIsFolderOnly/elevated-Hook reason as BandizipAddFilesDialogAdapter.NavigateTo.
     public bool NavigateTo(IntPtr hwnd, string targetPath)
+        => NavigateTo(hwnd, targetPath, CancellationToken.None);
+
+    public bool NavigateTo(IntPtr hwnd, string targetPath, CancellationToken token)
     {
+        if (token.IsCancellationRequested) return false;
         var edit = BandizipDialogInterop.FindPathEdit(hwnd);
         var combo = BandizipDialogInterop.FindPathCombo(hwnd);
         if (edit == IntPtr.Zero || combo == IntPtr.Zero) return false;
@@ -62,9 +66,17 @@ public class BandizipExtractDialogAdapter : IFileDialogAdapter
         if (!result) return false;
 
         BandizipDialogInterop.NotifyEditChanged(combo);
-        Thread.Sleep(AutoCompletePopupDelayMs);
+        if (token.WaitHandle.WaitOne(AutoCompletePopupDelayMs)) return false;
         BandizipDialogInterop.SuppressAutoComplete(hwnd);
-        return true;
+        return !token.IsCancellationRequested;
+    }
+
+    public DialogNavigationResult NavigateWithResult(IntPtr hwnd, string targetPath, CancellationToken token, WaitHandle changed)
+    {
+        if (token.IsCancellationRequested) return DialogNavigationResult.Cancelled;
+        var sent = NavigateTo(hwnd, targetPath, token);
+        return token.IsCancellationRequested ? DialogNavigationResult.Cancelled
+            : sent ? DialogNavigationResult.Submitted : DialogNavigationResult.NotReady;
     }
 
     // Returns the whole dialog's bounds, not just the (single-line, short) path ComboBox's own rect: the

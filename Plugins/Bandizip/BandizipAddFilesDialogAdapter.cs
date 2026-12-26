@@ -45,9 +45,22 @@ public class BandizipAddFilesDialogAdapter : IFileDialogAdapter
     // see WinRARExtractDialogAdapter.NavigateTo's own comment for why that used to be duplicated here via
     // a File.Exists check, and why that's unreliable in the elevated Hook process this runs in.
     public bool NavigateTo(IntPtr hwnd, string targetPath)
+        => NavigateTo(hwnd, targetPath, CancellationToken.None);
+
+    public bool NavigateTo(IntPtr hwnd, string targetPath, CancellationToken token)
     {
+        if (token.IsCancellationRequested) return false;
         var edit = BandizipDialogInterop.FindAddFilesPathEdit(hwnd);
-        return edit != IntPtr.Zero && BandizipDialogInterop.SetText(edit, targetPath);
+        return !token.IsCancellationRequested && edit != IntPtr.Zero
+            && BandizipDialogInterop.SetText(edit, targetPath) && !token.IsCancellationRequested;
+    }
+
+    public DialogNavigationResult NavigateWithResult(IntPtr hwnd, string targetPath, CancellationToken token, WaitHandle changed)
+    {
+        if (token.IsCancellationRequested) return DialogNavigationResult.Cancelled;
+        var sent = NavigateTo(hwnd, targetPath, token);
+        return token.IsCancellationRequested ? DialogNavigationResult.Cancelled
+            : sent ? DialogNavigationResult.Submitted : DialogNavigationResult.NotReady;
     }
 
     // Returns the whole dialog's bounds, not just the path Edit's own rect -- same reasoning as

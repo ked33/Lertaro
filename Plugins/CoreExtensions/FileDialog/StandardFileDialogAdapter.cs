@@ -12,10 +12,6 @@ public class StandardFileDialogAdapter : IFileDialogAdapter
 {
     public string Name => TranslationService.Get("Plugins_StandardFileDialogAdapterName");
 
-    // Set by CanHandle for whichever hwnd it last matched -- read back by TargetIsFolderOnly below.
-    // Safe as instance state (not per-hwnd) because this adapter, like every IFileDialogAdapter, is a
-    // long-lived singleton tracking exactly one "currently active" dialog at a time (see
-    // ExplorerTracker/InlineSearchNavigator), never two concurrently.
     private bool _lastMatchWasFolderOnly;
 
     public bool CanHandle(IntPtr hwnd, string className, string processName)
@@ -30,6 +26,14 @@ public class StandardFileDialogAdapter : IFileDialogAdapter
             return false;
         _lastMatchWasFolderOnly = LooksLikeFolderOnlyPicker(hwnd);
         return true;
+    }
+
+    // The registry is shared by several concurrent probes. Keep folder-only mode on the match.
+    public IFileDialogAdapter? MatchWindow(IntPtr hwnd, string className, string processName)
+    {
+        if (!className.Equals("#32770", StringComparison.OrdinalIgnoreCase)) return null;
+        var match = new StandardFileDialogAdapter();
+        return match.CanHandle(hwnd, className, processName) ? match : null;
     }
 
     // True for a modern dialog opened via FOS_PICKFOLDERS (a "Browse For Folder"-style picker built on
@@ -116,20 +120,28 @@ public class StandardFileDialogAdapter : IFileDialogAdapter
             ? targetPath + "\\" : targetPath, CancellationToken.None);
 
     public bool NavigateTo(IntPtr hwnd, string targetPath, CancellationToken cancellationToken)
-        => NavigateTo(hwnd, targetPath, static () => Thread.Sleep(300), GetForegroundWindow, cancellationToken);
+        => NavigateTo(hwnd, targetPath, null, GetForegroundWindow, cancellationToken);
 
-    internal bool NavigateTo(IntPtr hwnd, string targetPath, Action waitForEdit, Func<IntPtr> foregroundWindow,
+    public DialogNavigationResult NavigateWithResult(IntPtr hwnd, string targetPath, CancellationToken token, WaitHandle changed)
+        => Navigate(hwnd, targetPath, null, GetForegroundWindow, token, changed);
+
+    internal bool NavigateTo(IntPtr hwnd, string targetPath, Action? waitForEdit, Func<IntPtr> foregroundWindow,
         CancellationToken cancellationToken = default)
+        => Navigate(hwnd, targetPath, waitForEdit, foregroundWindow, cancellationToken, null)
+            is DialogNavigationResult.Completed or DialogNavigationResult.Submitted;
+
+    private DialogNavigationResult Navigate(IntPtr hwnd, string targetPath, Action? waitForEdit,
+        Func<IntPtr> foregroundWindow, CancellationToken token, WaitHandle? changed)
     {
         try
         {
-            return StandardDialogNavigation.Navigate(hwnd, targetPath, () => GetCurrentPath(hwnd), cancellationToken,
-                waitForEdit, foregroundWindow, hasAddressBar: FindBreadcrumbParent(hwnd) != IntPtr.Zero);
+            return StandardDialogNavigation.Navigate(hwnd, targetPath, () => GetCurrentPath(hwnd), token,
+                waitForEdit, foregroundWindow, FindBreadcrumbParent(hwnd) != IntPtr.Zero, changed);
         }
         catch (Exception ex)
         {
             Logger.Log($"[StandardFileDialogAdapter] Navigation failed for 0x{hwnd:X}: {ex.Message}", LogLevel.Warn);
-            return false;
+            return DialogNavigationResult.Failed;
         }
     }
 

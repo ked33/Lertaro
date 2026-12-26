@@ -1,3 +1,4 @@
+using Lertaro.PluginSdk.Abstractions.Plugins.WindowAdapters;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -8,31 +9,36 @@ namespace Lertaro.Plugins.CoreExtensions.FileDialog;
 // Native input is kept outside the completion loop so retries can be covered without sending desktop keys.
 internal static class StandardDialogNavigation
 {
-    internal static bool Navigate(IntPtr hwnd, string target, Func<string?> readPath, CancellationToken token,
-        Action waitForEdit, Func<IntPtr> foregroundWindow, bool hasAddressBar)
+    internal static DialogNavigationResult Navigate(IntPtr hwnd, string target, Func<string?> readPath, CancellationToken token,
+        Action? waitForEdit, Func<IntPtr> foregroundWindow, bool hasAddressBar, WaitHandle? changed)
     {
-        if (string.IsNullOrWhiteSpace(target) || !Path.IsPathFullyQualified(target) || target.Contains('\0')) return false;
+        if (string.IsNullOrWhiteSpace(target) || !Path.IsPathFullyQualified(target) || target.Contains('\0')) return DialogNavigationResult.Failed;
         GetWindowThreadProcessId(hwnd, out var pid);
         bool IsCurrent() => !token.IsCancellationRequested && IsWindow(hwnd)
             && GetWindowThreadProcessId(hwnd, out var currentPid) != 0 && currentPid == pid
             && DialogEditVerifier.IsForegroundOrOwner(hwnd, foregroundWindow()) && IsWindowEnabled(hwnd);
 
-        if (!IsCurrent()) return false;
+        if (!IsCurrent()) return DialogNavigationResult.Failed;
         if (!Path.EndsInDirectorySeparator(target) || !hasAddressBar)
         {
             // Some modern folder pickers have no address band. Their folder field is the only target.
             var edit = FindEdit(hwnd, 1148);
             if (edit == IntPtr.Zero) edit = FindEdit(hwnd, 1001);
             if (edit == IntPtr.Zero) edit = FindEdit(hwnd, 1152);
-            if (edit == IntPtr.Zero || !IsCurrent() || !WriteAndReadBack(edit, target)) return false;
-            waitForEdit();
+            if (edit == IntPtr.Zero) return DialogNavigationResult.NotReady;
+            if (!IsCurrent()) return DialogNavigationResult.Cancelled;
+            if (!WriteAndReadBack(edit, target)) return DialogNavigationResult.NotReady;
+            waitForEdit?.Invoke();
             if (!IsCurrent() || !DialogEditVerifier.CanSubmit(hwnd, edit, target, foregroundWindow)
-                || token.IsCancellationRequested) return false;
-            return PostMessage(edit, 0x0100, (IntPtr)0x0D, IntPtr.Zero)
-                && PostMessage(edit, 0x0101, (IntPtr)0x0D, IntPtr.Zero);
+                || token.IsCancellationRequested) return token.IsCancellationRequested
+                    ? DialogNavigationResult.Cancelled : DialogNavigationResult.Failed;
+            var down = PostMessage(edit, 0x0100, (IntPtr)0x0D, IntPtr.Zero);
+            var up = PostMessage(edit, 0x0101, (IntPtr)0x0D, IntPtr.Zero);
+            return down || up ? DialogNavigationResult.Submitted : DialogNavigationResult.Failed;
         }
 
         var addressRequested = false;
+        var writtenTo = IntPtr.Zero;
         bool Submit()
         {
             if (!IsCurrent() || foregroundWindow() != hwnd || !ModifiersReleased()) return false;
@@ -46,13 +52,19 @@ internal static class StandardDialogNavigation
                 }
                 return false;
             }
-            if (!WriteAndReadBack(edit, target)) return false;
+            // Never overwrite an edit the user changed while a submission was pending.
+            if (writtenTo == IntPtr.Zero)
+            {
+                if (!WriteAndReadBack(edit, target)) return false;
+                writtenTo = edit;
+            }
+            if (writtenTo != edit) return false;
             return DialogEditVerifier.CanSubmit(hwnd, edit, target, foregroundWindow) && IsCurrent()
                 && foregroundWindow() == hwnd && ModifiersReleased() && HasFocus(edit) && SendKeys(0x0D);
         }
 
-        var result = NavigateFolder(target, IsCurrent, readPath, Submit, token);
-        if (result && IsCurrent() && foregroundWindow() == hwnd)
+        var result = NavigateFolder(target, IsCurrent, readPath, Submit, token, changed: changed);
+        if (result == DialogNavigationResult.Completed && IsCurrent() && foregroundWindow() == hwnd)
         {
             var edit = FindEdit(hwnd, 1148);
             if (edit == IntPtr.Zero) edit = FindEdit(hwnd, 1001);
@@ -60,26 +72,37 @@ internal static class StandardDialogNavigation
             // The address bar route never overwrites the user's filename.
             if (edit != IntPtr.Zero) FocusEdit(edit);
         }
+        if (result == DialogNavigationResult.Failed && !token.IsCancellationRequested && IsCurrent())
+            return DialogNavigationResult.NotReady;
         return result;
     }
 
-    internal static bool NavigateFolder(string target, Func<bool> isCurrent, Func<string?> readPath,
-        Func<bool> submit, CancellationToken token, Action<int>? wait = null)
+    internal static DialogNavigationResult NavigateFolder(string target, Func<bool> isCurrent, Func<string?> readPath,
+        Func<bool> submit, CancellationToken token, Action<int>? wait = null, WaitHandle? changed = null)
     {
-        wait ??= Thread.Sleep;
         var elapsed = Stopwatch.StartNew();
         var submitted = false;
-        // Bounded activity for one navigation only; no timer survives completion/failure.
-        for (var attempt = 0; attempt < 40 && elapsed.ElapsedMilliseconds < 2500; attempt++)
+        var delay = 10;
+        // Events only wake us. A real directory read is still required to confirm navigation.
+        // Bound both elapsed time and work in case the dialog generates an event storm.
+        for (var attempt = 0; attempt < 64 && elapsed.ElapsedMilliseconds < 2500; attempt++)
         {
-            if (token.IsCancellationRequested || !isCurrent()) return false;
-            if (PathsEqual(readPath(), target)) return !token.IsCancellationRequested && isCurrent();
-            if (token.IsCancellationRequested || !isCurrent()) return false;
-            if (!submitted) submitted = submit();
-            wait(50);
+            if (token.IsCancellationRequested || !isCurrent()) return DialogNavigationResult.Cancelled;
+            var atTarget = PathsEqual(readPath(), target);
+            if (token.IsCancellationRequested || !isCurrent()) return DialogNavigationResult.Cancelled;
+            if (atTarget) return DialogNavigationResult.Completed;
+            if (!submitted && submit())
+            {
+                submitted = true;
+                delay = 10;
+            }
+            if (token.IsCancellationRequested) return DialogNavigationResult.Cancelled;
+            if (wait != null) wait(delay);
+            else if (changed != null) changed.WaitOne(delay);
+            else token.WaitHandle.WaitOne(delay);
+            delay = Math.Min(delay * 2, 80);
         }
-        // A submitted Enter is not evidence of navigation. Don't send another one on an unknown outcome.
-        return false;
+        return submitted ? DialogNavigationResult.Submitted : DialogNavigationResult.Failed;
     }
 
     internal static bool PathsEqual(string? left, string? right)

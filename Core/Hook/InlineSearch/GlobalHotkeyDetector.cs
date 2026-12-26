@@ -4,6 +4,8 @@ public sealed class GlobalHotkeyDetector
 {
     private readonly UserSettings _settings;
     private readonly ExplorerTracker _explorerTracker;
+    private readonly int _switchKey;
+    private readonly string _switchModifiers;
 
     private readonly ModifierDoubleTapDetector _toggleWindowTapDetector = new();
     private readonly ModifierDoubleTapDetector _quickSwitchTapDetector = new();
@@ -19,6 +21,18 @@ public sealed class GlobalHotkeyDetector
     public GlobalHotkeyDetector(UserSettings settings, ExplorerTracker explorerTracker, Action<IntPtr>? requestQuickSwitch = null)
     {
         _settings = settings;
+        // Settings reload replaces the detector. Do not split the chord on every system keystroke.
+        if (HotkeyStringFormat.IsBareModifier(settings.Hotkeys.QuickSwitchHotkey, out _))
+        {
+            _switchModifiers = string.Empty;
+            _switchKey = 0;
+        }
+        else
+        {
+            HotkeyStringFormat.ParseCombo(settings.Hotkeys.QuickSwitchHotkey, out var modifiers, out var key);
+            _switchModifiers = modifiers;
+            _switchKey = KeyboardUtils.GetKeyVirtualCode(key);
+        }
         _explorerTracker = explorerTracker;
         // Without a tracker thread to post to, the same policy runs here: that is what tests get, and what any
         // caller that only needs the gesture answered gets.
@@ -165,22 +179,8 @@ public sealed class GlobalHotkeyDetector
 
     public bool CheckAndHandleQuickSwitch(int vkCode, uint time, out bool consumeKey)
     {
-        consumeKey = false;
-        var triggered = false;
-        if (!HotkeyStringFormat.IsBareModifier(_settings.Hotkeys.QuickSwitchHotkey, out _))
-        {
-            HotkeyStringFormat.ParseCombo(_settings.Hotkeys.QuickSwitchHotkey, out var modifier, out var key);
-            var targetVk = KeyboardUtils.GetKeyVirtualCode(key);
-            if (targetVk != 0 && vkCode == targetVk)
-            {
-                if (CheckModifiersMatch(modifier))
-                {
-                    CancelModifierTaps();
-                    triggered = true;
-                }
-            }
-        }
-
+        var triggered = _switchKey != 0 && vkCode == _switchKey && CheckModifiersMatch(_switchModifiers);
+        if (triggered) CancelModifierTaps();
         return TryHandleQuickSwitchNavigation(triggered, out consumeKey);
     }
 

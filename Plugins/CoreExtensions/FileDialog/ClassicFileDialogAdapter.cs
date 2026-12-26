@@ -84,10 +84,10 @@ public class ClassicFileDialogAdapter : IFileDialogAdapter
         NavigateTo(hwnd, targetPath, CancellationToken.None);
 
     public bool NavigateTo(IntPtr hwnd, string targetPath, CancellationToken cancellationToken) =>
-        NavigateTo(hwnd, targetPath, static () => Thread.Sleep(300), GetForegroundWindow, cancellationToken);
+        NavigateTo(hwnd, targetPath, null, GetForegroundWindow, cancellationToken);
 
     // Navigation runs on a hook worker; return only after the guarded Enter was actually queued.
-    internal bool NavigateTo(IntPtr hwnd, string targetPath, Action waitForEdit, Func<IntPtr> foregroundWindow,
+    internal bool NavigateTo(IntPtr hwnd, string targetPath, Action? waitForEdit, Func<IntPtr> foregroundWindow,
         CancellationToken cancellationToken = default)
     {
         try
@@ -104,18 +104,20 @@ public class ClassicFileDialogAdapter : IFileDialogAdapter
                 return false;
             }
 
-            var isDirectory = Directory.Exists(targetPath);
-            if (isDirectory && !targetPath.EndsWith("\\"))
+            if (!Path.EndsInDirectorySeparator(targetPath) && Directory.Exists(targetPath))
                 targetPath += "\\";
 
-            if (cancellationToken.IsCancellationRequested) return false;
-            SendMessage(targetEdit, WM_SETTEXT, IntPtr.Zero, targetPath);
+            if (cancellationToken.IsCancellationRequested || !DialogEditVerifier.IsForegroundOrOwner(hwnd, foregroundWindow())
+                || SendMessageTimeout(targetEdit, WM_SETTEXT, IntPtr.Zero, targetPath,
+                    SMTO_ABORTIFHUNG, GetPathTimeoutMs, out var writtenResult) == IntPtr.Zero || writtenResult == IntPtr.Zero)
+                return false;
             var parent = GetParent(targetEdit);
             var ctrlId = GetDlgCtrlID(targetEdit);
             if (parent != IntPtr.Zero)
             {
                 var wParamChange = (IntPtr)((EN_CHANGE << 16) | (uint)ctrlId);
-                SendMessage(parent, WM_COMMAND, wParamChange, targetEdit);
+                if (cancellationToken.IsCancellationRequested || SendMessageTimeout(parent, WM_COMMAND, wParamChange,
+                    targetEdit, SMTO_ABORTIFHUNG, GetPathTimeoutMs, out _) == IntPtr.Zero) return false;
             }
 
             // Declining here is the whole point: the dialog is still the foreground window and the Enter
@@ -129,7 +131,7 @@ public class ClassicFileDialogAdapter : IFileDialogAdapter
                 return false;
             }
 
-            waitForEdit();
+            waitForEdit?.Invoke();
             if (!DialogEditVerifier.CanSubmit(hwnd, targetEdit, targetPath, foregroundWindow) || cancellationToken.IsCancellationRequested)
             {
                 Logger.Log($"[ClassicFileDialogAdapter] Not submitting to 0x{hwnd.ToInt64():x}:"
@@ -147,6 +149,8 @@ public class ClassicFileDialogAdapter : IFileDialogAdapter
 
                 SetForegroundWindow(hwnd);
                 SetFocus(targetEdit);
+                if (cancellationToken.IsCancellationRequested || !DialogEditVerifier.CanSubmit(hwnd, targetEdit, targetPath, foregroundWindow)
+                    || cancellationToken.IsCancellationRequested) return false;
                 var down = PostMessage(targetEdit, WM_KEYDOWN, (IntPtr)VK_RETURN, IntPtr.Zero);
                 var up = PostMessage(targetEdit, WM_KEYUP, (IntPtr)VK_RETURN, IntPtr.Zero);
                 if (!down || !up)
@@ -163,16 +167,6 @@ public class ClassicFileDialogAdapter : IFileDialogAdapter
                 if (attached) AttachThreadInput(currentThread, targetThread, false);
             }
 
-            // A readable folder is only a best-effort completion diagnostic, separate from delivery.
-            if (isDirectory) _ = Task.Run(async () =>
-            {
-                await Task.Delay(400);
-                if (!IsWindow(hwnd)) return;
-                var landed = GetCurrentPath(hwnd);
-                if (!string.IsNullOrEmpty(landed) && !DialogEditVerifier.Matches(landed, targetPath))
-                    Logger.Log($"[ClassicFileDialogAdapter] Sent Enter to 0x{hwnd.ToInt64():x} for '{targetPath}'"
-                        + $", but the dialog is still at '{landed}'.", LogLevel.Warn);
-            });
             return true;
         }
         catch { return false; }
@@ -232,9 +226,7 @@ public class ClassicFileDialogAdapter : IFileDialogAdapter
     [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
     private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
-    private static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam);
-    [DllImport("user32.dll", CharSet = CharSet.Auto)]
-    private static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    private static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, string text, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
     private const uint SMTO_ABORTIFHUNG = 0x0002;

@@ -19,6 +19,15 @@ internal sealed class FileDialogNavigationTracker
     private string? _lastActiveExplorerPath;
     private (IntPtr Hwnd, uint Pid, long Version)? _autoAttempt;
     private Request? _pending, _active;
+    private AutoResetEvent? _changed;
+
+    // Never wait in a WinEvent or keyboard callback. A late notification may race worker cleanup.
+    internal void NotifyChange(IntPtr dialog)
+    {
+        if (Volatile.Read(ref _active)?.Hwnd != dialog) return;
+        try { Volatile.Read(ref _changed)?.Set(); }
+        catch (ObjectDisposedException) { }
+    }
     private Task _worker = Task.CompletedTask;
 
     private sealed record Request(IntPtr Hwnd, uint Pid, string? Path, long Version, bool Automatic, bool RestoreFocus)
@@ -185,6 +194,7 @@ internal sealed class FileDialogNavigationTracker
             {
                 lock (_gate)
                 {
+                    Volatile.Write(ref _changed, null);
                     _active = null;
                     request.Cancellation.Dispose();
                 }
@@ -195,6 +205,9 @@ internal sealed class FileDialogNavigationTracker
     private async Task NavigateAsync(Request request)
     {
         var token = request.Cancellation.Token;
+        using var changed = new AutoResetEvent(false);
+        using var wakeOnCancel = token.Register(() => changed.Set());
+        Volatile.Write(ref _changed, changed);
         var elapsed = Stopwatch.StartNew();
         var failure = "navigation retry deadline reached";
         for (var attempt = 0; attempt < 8 && elapsed.ElapsedMilliseconds < 3000; attempt++)
@@ -247,18 +260,22 @@ internal sealed class FileDialogNavigationTracker
             var target = request.Path == null && !Path.EndsInDirectorySeparator(path!) ? path + "\\" : path!;
             // The adapter owns preparation retries and completion checks. Never blindly repeat a
             // submission: a slow dialog may still be processing the first Enter/Open operation.
-            if (!adapter.NavigateTo(request.Hwnd, target, token))
+            var result = adapter.NavigateWithResult(request.Hwnd, target, token, changed);
+            token.ThrowIfCancellationRequested();
+            if (result == DialogNavigationResult.NotReady) { failure = "target controls unavailable"; continue; }
+            if (result == DialogNavigationResult.Cancelled) return;
+            if (result is not (DialogNavigationResult.Completed or DialogNavigationResult.Submitted))
             {
                 Logger.Log($"[QuickSwitch] Adapter {adapter.GetType().Name} did not complete navigation for 0x{request.Hwnd:X}.", LogLevel.Warn);
                 return;
             }
-            token.ThrowIfCancellationRequested();
+            // Consume the version for either outcome. A sent command may still be in flight.
             lock (_gate)
             {
                 if (version == _version) _dialogs[(request.Hwnd, request.Pid)] = version;
                 if (request.Path == null && version == _version) _lastActiveExplorerPath = path;
             }
-            Logger.Log($"[QuickSwitch] Navigation completed for 0x{request.Hwnd:X} on attempt {attempt + 1}.", LogLevel.Debug);
+            Logger.Log($"[QuickSwitch] Navigation {result} for 0x{request.Hwnd:X} on attempt {attempt + 1}.", LogLevel.Debug);
             return;
         }
         Logger.Log($"[QuickSwitch] Navigation expired for 0x{request.Hwnd:X}: {failure}.", LogLevel.Warn);

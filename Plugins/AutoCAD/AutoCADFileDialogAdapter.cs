@@ -62,11 +62,19 @@ public sealed class AutoCADFileDialogAdapter : IFileDialogAdapter
     }
 
     public bool NavigateTo(IntPtr hwnd, string targetPath)
+        => NavigateTo(hwnd, targetPath, CancellationToken.None);
+
+    public bool NavigateTo(IntPtr hwnd, string targetPath, CancellationToken token)
+        => NavigateWithResult(hwnd, targetPath, token, token.WaitHandle)
+            is DialogNavigationResult.Submitted or DialogNavigationResult.Completed;
+
+    public DialogNavigationResult NavigateWithResult(IntPtr hwnd, string targetPath, CancellationToken token, WaitHandle changed)
     {
         try
         {
+            if (token.IsCancellationRequested) return DialogNavigationResult.Cancelled;
             var edit = FindFileNameEdit(hwnd);
-            if (edit == IntPtr.Zero) return false;
+            if (edit == IntPtr.Zero) return DialogNavigationResult.NotReady;
 
             // Going into a folder is a step, not an answer: AutoCAD does navigate on a path in this box plus
             // Enter, then leaves that path sitting where the name belongs, so the user has to clear it by
@@ -89,63 +97,78 @@ public sealed class AutoCADFileDialogAdapter : IFileDialogAdapter
             // written into the box is exactly what it always was; the wider folder decision above only picks
             // whether the name is put back afterwards.
             if (isDirectory && !targetPath.EndsWith("\\")) targetPath += "\\";
-            SendMessage(edit, WM_SETTEXT, IntPtr.Zero, targetPath);
+            if (token.IsCancellationRequested) return DialogNavigationResult.Cancelled;
+            if (SendMessageTimeout(edit, WM_SETTEXT, IntPtr.Zero, targetPath, SMTO_ABORTIFHUNG,
+                    GetPathTimeoutMs, out var written) == IntPtr.Zero || written == IntPtr.Zero)
+                return DialogNavigationResult.NotReady;
             var parent = GetParent(edit);
             var id = GetDlgCtrlID(edit);
             if (parent != IntPtr.Zero)
-                SendMessage(parent, WM_COMMAND, (IntPtr)((EN_CHANGE << 16) | (uint)id), edit);
-
-            Task.Run(async () =>
             {
-                await Task.Delay(EnterDelayMs);
-                if (GetForegroundWindow() != hwnd) return;
-                var targetThread = GetWindowThreadProcessId(edit, out _);
-                var currentThread = GetCurrentThreadId();
-                var attached = targetThread != 0 && targetThread != currentThread && AttachThreadInput(currentThread, targetThread, true);
-                try
-                {
-                    SetForegroundWindow(hwnd);
-                    SetFocus(edit);
-                    PostMessage(edit, WM_KEYDOWN, (IntPtr)VK_RETURN, IntPtr.Zero);
-                    PostMessage(edit, WM_KEYUP, (IntPtr)VK_RETURN, IntPtr.Zero);
-                    PostMessage(edit, EM_SETSEL, IntPtr.Zero, (IntPtr)(-1));
-                }
-                finally
-                {
-                    if (attached) AttachThreadInput(currentThread, targetThread, false);
-                }
-            });
-
-            if (navigatingToFolder)
-            {
-                var pathAskedFor = targetPath;
-                Task.Run(async () =>
-                {
-                    // Two passes, no fixed wait for the undo itself. A single timeout is wrong in both
-                    // directions: long enough to be seen as a lag on a quick machine, short enough to lose
-                    // the race on a loaded or slow one -- the dialog can still be finishing the navigation
-                    // when the name goes in, and then puts its own path back over it.
-                    for (var pass = 1; pass <= RestorePasses; pass++)
-                    {
-                        var (box, reading) = await SettleAsync(hwnd, pathAskedFor, pass == 1 ? FirstPassStartMs : LateRewriteCheckMs);
-                        if (reading != BoxReading.PutNameBack)
-                        {
-                            Logger.Log($"[AutoCAD] folder jump undo: {reading} on box 0x{box:X}", LogLevel.Debug);
-                            return;
-                        }
-
-                        SendMessage(box, WM_SETTEXT, IntPtr.Zero, remembered);
-                        // Selected, the way the dialog had it when this method arrived: the next keystroke
-                        // replaces the name instead of appending to it.
-                        PostMessage(box, EM_SETSEL, IntPtr.Zero, (IntPtr)(-1));
-                        Logger.Log($"[AutoCAD] folder jump undo pass {pass}: name written into box 0x{box:X}", LogLevel.Debug);
-                    }
-                });
+                if (SendMessageTimeout(parent, WM_COMMAND, (IntPtr)((EN_CHANGE << 16) | (uint)id), edit,
+                        SMTO_ABORTIFHUNG, GetPathTimeoutMs, out _) == IntPtr.Zero)
+                    return DialogNavigationResult.NotReady;
             }
 
-            return true;
+            try
+            {
+                Task.Delay(EnterDelayMs, token).GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException)
+            {
+                return DialogNavigationResult.Cancelled;
+            }
+
+            if (token.IsCancellationRequested || GetForegroundWindow() != hwnd)
+                return DialogNavigationResult.Cancelled;
+
+            var targetThread = GetWindowThreadProcessId(edit, out _);
+            var currentThread = GetCurrentThreadId();
+            var attached = targetThread != 0 && targetThread != currentThread && AttachThreadInput(currentThread, targetThread, true);
+            try
+            {
+                if (token.IsCancellationRequested || GetForegroundWindow() != hwnd)
+                    return DialogNavigationResult.Cancelled;
+                SetForegroundWindow(hwnd);
+                SetFocus(edit);
+                var down = PostMessage(edit, WM_KEYDOWN, (IntPtr)VK_RETURN, IntPtr.Zero);
+                var up = PostMessage(edit, WM_KEYUP, (IntPtr)VK_RETURN, IntPtr.Zero);
+                if (!down && !up) return DialogNavigationResult.Failed;
+                PostMessage(edit, EM_SETSEL, IntPtr.Zero, (IntPtr)(-1));
+            }
+            finally
+            {
+                if (attached) AttachThreadInput(currentThread, targetThread, false);
+            }
+
+            if (!navigatingToFolder) return DialogNavigationResult.Submitted;
+
+            var pathAskedFor = targetPath;
+            for (var pass = 1; pass <= RestorePasses; pass++)
+            {
+                var (box, reading) = SettleAsync(hwnd, pathAskedFor,
+                    pass == 1 ? FirstPassStartMs : LateRewriteCheckMs, token).GetAwaiter().GetResult();
+                if (reading != BoxReading.PutNameBack)
+                {
+                    Logger.Log($"[AutoCAD] folder jump undo: {reading} on box 0x{box:X}", LogLevel.Debug);
+                    return DialogNavigationResult.Submitted;
+                }
+                if (token.IsCancellationRequested) return DialogNavigationResult.Cancelled;
+
+                if (SendMessageTimeout(box, WM_SETTEXT, IntPtr.Zero, remembered, SMTO_ABORTIFHUNG,
+                        GetPathTimeoutMs, out _) != IntPtr.Zero)
+                {
+                    // Selected, the way the dialog had it when this method arrived: the next keystroke
+                    // replaces the name instead of appending to it.
+                    PostMessage(box, EM_SETSEL, IntPtr.Zero, (IntPtr)(-1));
+                    Logger.Log($"[AutoCAD] folder jump undo pass {pass}: name written into box 0x{box:X}", LogLevel.Debug);
+                }
+            }
+
+            return DialogNavigationResult.Submitted;
         }
-        catch { return false; }
+        catch (OperationCanceledException) { return DialogNavigationResult.Cancelled; }
+        catch { return DialogNavigationResult.Failed; }
     }
 
     private const int EnterDelayMs = 300;      // when the commit is posted, below
@@ -175,9 +198,10 @@ public sealed class AutoCADFileDialogAdapter : IFileDialogAdapter
     /// <summary>
     /// Watches the box until it stops changing, and reports what the undo should do.
     /// </summary>
-    private static async Task<(IntPtr Box, BoxReading Reading)> SettleAsync(IntPtr dialog, string pathAskedFor, int startAfterMs)
+    private static async Task<(IntPtr Box, BoxReading Reading)> SettleAsync(
+        IntPtr dialog, string pathAskedFor, int startAfterMs, CancellationToken token)
     {
-        await Task.Delay(startAfterMs);
+        await Task.Delay(startAfterMs, token);
         var deadline = Environment.TickCount64 + SettleTimeoutMs;
         var box = IntPtr.Zero;
         var previous = string.Empty;
@@ -190,7 +214,7 @@ public sealed class AutoCADFileDialogAdapter : IFileDialogAdapter
             previous = now;
             var reading = ClassifyReading(pathAskedFor, now, same);
             if (reading != BoxReading.KeepWaiting) return (box, reading);
-            await Task.Delay(SettlePollMs);
+            await Task.Delay(SettlePollMs, token);
         }
 
         return (box, previous == pathAskedFor ? BoxReading.PutNameBack : BoxReading.LeaveAlone);
@@ -352,6 +376,8 @@ public sealed class AutoCADFileDialogAdapter : IFileDialogAdapter
 
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
     private static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr wParam, StringBuilder lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
     private const uint SMTO_ABORTIFHUNG = 0x0002;
     private const uint GetPathTimeoutMs = 500;
 

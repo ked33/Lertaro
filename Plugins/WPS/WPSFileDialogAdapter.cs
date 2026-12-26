@@ -65,6 +65,14 @@ public class WPSFileDialogAdapter : IFileDialogAdapter
         return true;
     }
 
+    // The registry is shared by several concurrent probes. Keep folder-only mode on the match.
+    public IFileDialogAdapter? MatchWindow(IntPtr hwnd, string className, string processName)
+    {
+        if (!WPSDialogIdentity.IsWPSProcess(processName)) return null;
+        var match = new WPSFileDialogAdapter();
+        return match.CanHandle(hwnd, className, processName) ? match : null;
+    }
+
     /// <summary>
     /// Always null: this dialog does not report the folder it is showing.
     /// </summary>
@@ -83,9 +91,11 @@ public class WPSFileDialogAdapter : IFileDialogAdapter
     /// dialog, whose box moves the view into a folder and opens a file, or into the address row of the
     /// folder-picking dialogs that have no such box.
     /// </summary>
-    public bool NavigateTo(IntPtr hwnd, string targetPath)
+    public bool NavigateTo(IntPtr hwnd, string targetPath) => NavigateTo(hwnd, targetPath, CancellationToken.None);
+
+    public bool NavigateTo(IntPtr hwnd, string targetPath, CancellationToken token)
     {
-        if (string.IsNullOrWhiteSpace(targetPath))
+        if (token.IsCancellationRequested || string.IsNullOrWhiteSpace(targetPath))
             return false;
 
         var dialog = WPSDialogAutomation.GetDialog(hwnd);
@@ -96,23 +106,23 @@ public class WPSFileDialogAdapter : IFileDialogAdapter
         // the only way in is their address row. Asking the retrying editor lookup anyway would spend its whole
         // 500ms budget and then report failure for a dialog that was never going to answer it.
         if (!WPSDialogAutomation.HasFileNameEditor(dialog))
-            return WPSDialogAutomation.TryNavigateThroughLocationBar(hwnd, targetPath);
+            return !token.IsCancellationRequested && WPSDialogAutomation.TryNavigateThroughLocationBar(hwnd, targetPath);
 
         var editor = WPSDialogAutomation.FindFileNameEditor(dialog, hwnd);
         if (editor == null)
             return false;
 
-        if (!WPSDialogAutomation.TrySetValue(editor, targetPath))
+        if (token.IsCancellationRequested || !WPSDialogAutomation.TrySetValue(editor, targetPath))
             return false;
 
         // Foreground before the keystroke, and confirmed rather than assumed: SendEnter goes wherever
         // focus is when it is processed. Focus is then put back on the editor because activating the
         // window restores it to whichever control the dialog last had, which need not be this one.
-        if (!WPSWindowInterop.ActivateAndWait(hwnd, ActivationTimeoutMs))
+        if (token.IsCancellationRequested || !WPSWindowInterop.ActivateAndWait(hwnd, ActivationTimeoutMs))
             return false;
 
         WPSDialogAutomation.TryFocus(dialog);
-        if (!WPSDialogAutomation.TryFocus(editor))
+        if (token.IsCancellationRequested || !WPSDialogAutomation.TryFocus(editor))
             return false;
 
         // Nothing after the keystroke. An earlier version spent up to a second here polling the dialog to
@@ -121,7 +131,15 @@ public class WPSFileDialogAdapter : IFileDialogAdapter
         // itself once it has navigated, so that loop bought nothing -- while pouring cross-process
         // automation calls into a dialog that, when the committed path was a file, is in the middle of
         // closing.
-        return WPSWindowInterop.SendEnter();
+        return !token.IsCancellationRequested && WPSWindowInterop.SendEnter();
+    }
+
+    public DialogNavigationResult NavigateWithResult(IntPtr hwnd, string targetPath, CancellationToken token, WaitHandle changed)
+    {
+        if (token.IsCancellationRequested) return DialogNavigationResult.Cancelled;
+        var sent = NavigateTo(hwnd, targetPath, token);
+        return token.IsCancellationRequested ? DialogNavigationResult.Cancelled
+            : sent ? DialogNavigationResult.Submitted : DialogNavigationResult.NotReady;
     }
 
     /// <summary>

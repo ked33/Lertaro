@@ -82,7 +82,7 @@ internal static class DirectChildrenLocator
     public static List<Entry> Enumerate(string directory, CancellationToken token)
     {
         var entries = new List<Entry>();
-        if (string.IsNullOrWhiteSpace(directory))
+        if (token.IsCancellationRequested || string.IsNullOrWhiteSpace(directory))
             return entries;
 
         // A virtual path that is not a real directory simply has no direct children to list.

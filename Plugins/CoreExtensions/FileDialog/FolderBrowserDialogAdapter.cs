@@ -45,11 +45,13 @@ public class FolderBrowserDialogAdapter : IFileDialogAdapter
         // Returning null is safe and will still allow NavigateTo to work.
         null;
 
-    public bool NavigateTo(IntPtr hwnd, string targetPath)
+    public bool NavigateTo(IntPtr hwnd, string targetPath) => NavigateTo(hwnd, targetPath, CancellationToken.None);
+
+    public bool NavigateTo(IntPtr hwnd, string targetPath, CancellationToken token)
     {
         try
         {
-            if (hwnd == IntPtr.Zero) return false;
+            if (token.IsCancellationRequested || hwnd == IntPtr.Zero) return false;
 
             // BFFM_SETSELECTION is the only lever this dialog has, and it answers nothing: without this line
             // "the folder did not change" and "the message was never sent" look the same.
@@ -77,6 +79,8 @@ public class FolderBrowserDialogAdapter : IFileDialogAdapter
                 {
                     if (WriteProcessMemory(hProcess, remoteMem, pathBytes, size, out _))
                     {
+                        if (token.IsCancellationRequested || GetWindowThreadProcessId(hwnd, out var current) == 0
+                            || current != pid || !DialogEditVerifier.IsForegroundOrOwner(hwnd, GetForegroundWindow())) return false;
                         SendMessage(hwnd, BFFM_SETSELECTIONW, (IntPtr)1, remoteMem);
                         return true;
                     }
@@ -93,6 +97,14 @@ public class FolderBrowserDialogAdapter : IFileDialogAdapter
         }
         catch { }
         return false;
+    }
+
+    public DialogNavigationResult NavigateWithResult(IntPtr hwnd, string targetPath, CancellationToken token, WaitHandle changed)
+    {
+        if (token.IsCancellationRequested) return DialogNavigationResult.Cancelled;
+        var sent = NavigateTo(hwnd, targetPath, token);
+        return token.IsCancellationRequested ? DialogNavigationResult.Cancelled
+            : sent ? DialogNavigationResult.Submitted : DialogNavigationResult.NotReady;
     }
 
     public bool GetDockBounds(IntPtr hwnd, out AdapterRect rect)
@@ -154,6 +166,8 @@ public class FolderBrowserDialogAdapter : IFileDialogAdapter
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll")]
     private static extern IntPtr SetFocus(IntPtr hWnd);

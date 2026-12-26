@@ -1,5 +1,9 @@
 namespace Lertaro.PluginSdk.Abstractions.Plugins.WindowAdapters;
 
+// Only a positive observation of the requested destination counts as Completed.
+// Submitted must not trigger a second Enter, even if the destination cannot be queried.
+public enum DialogNavigationResult { Failed, NotReady, Submitted, Completed, Cancelled }
+
 public interface IFileDialogAdapter : IPluginComponent
 {
 
@@ -7,6 +11,10 @@ public interface IFileDialogAdapter : IPluginComponent
     /// Check if this adapter can handle the given active window.
     /// </summary>
     bool CanHandle(IntPtr hwnd, string className, string processName);
+
+    /// <summary>Adapters with per-window capabilities can return a window-specific match.</summary>
+    IFileDialogAdapter? MatchWindow(IntPtr hwnd, string className, string processName)
+        => CanHandle(hwnd, className, processName) ? this : null;
 
     /// <summary>
     /// Retrieves the current folder path from the active dialog window.
@@ -38,6 +46,18 @@ public interface IFileDialogAdapter : IPluginComponent
     /// path they always have.
     /// </summary>
     bool TargetIsFolderOnly => false;
+
+    /// <summary>
+    /// The signal belongs to this request and is only a hint to recheck the dialog. Older plugins can
+    /// report delivery but cannot prove completion. Only NotReady permits a retry before submission.
+    /// </summary>
+    DialogNavigationResult NavigateWithResult(IntPtr hwnd, string targetPath, CancellationToken token, WaitHandle changed)
+    {
+        if (token.IsCancellationRequested) return DialogNavigationResult.Cancelled;
+        var sent = NavigateTo(hwnd, targetPath, token);
+        return token.IsCancellationRequested ? DialogNavigationResult.Cancelled
+            : sent ? DialogNavigationResult.Submitted : DialogNavigationResult.Failed;
+    }
 
     /// <summary>
     /// Whether Quick Navigation should trigger for a middle-click at the given point inside this dialog.

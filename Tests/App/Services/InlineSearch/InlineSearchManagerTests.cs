@@ -11,6 +11,15 @@ namespace Lertaro.App.Tests.Services.InlineSearch;
 public sealed class InlineSearchManagerTests
 {
     [TestMethod]
+    [DataRow(true, false, "", false)]
+    [DataRow(true, false, null, false)]
+    [DataRow(true, true, "", true)]
+    [DataRow(true, false, "report", true)]
+    [DataRow(false, false, "", true)]
+    public void DialogListingRequiresSearchDemand(bool dialog, bool focused, string? query, bool expected) =>
+        Assert.AreEqual(expected, InlineSearchManager.NeedsListing(dialog, focused, query));
+
+    [TestMethod]
     public void CloseInlineSearch_WithNoCachedCard_ClearsTheHookFlags()
     {
         var manager = InlineSearchManager.Instance;

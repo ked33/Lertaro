@@ -23,15 +23,10 @@ public static class InlineSearchAdapterRegistry
 
     public static IInlineSearchAdapter? GetMatchingAdapter(IntPtr hwnd, string className, string processName)
     {
-        lock (Adapters)
+        // UI Automation and plugin code may block. Take a snapshot before entering either.
+        foreach (var adapter in GetAdapters())
         {
-            foreach (var adapter in Adapters)
-            {
-                if (FilterFunc(adapter) && adapter.CanHandle(hwnd, className, processName))
-                {
-                    return adapter;
-                }
-            }
+            if (adapter.CanHandle(hwnd, className, processName)) return adapter;
         }
         return null;
     }
@@ -39,21 +34,8 @@ public static class InlineSearchAdapterRegistry
     /// <summary>
     /// Retrieves only active (enabled) adapters.
     /// </summary>
-    public static IReadOnlyList<IInlineSearchAdapter> GetAdapters()
-    {
-        lock (Adapters)
-        {
-            var active = new List<IInlineSearchAdapter>();
-            foreach (var a in Adapters)
-            {
-                if (FilterFunc(a))
-                {
-                    active.Add(a);
-                }
-            }
-            return active;
-        }
-    }
+    public static IReadOnlyList<IInlineSearchAdapter> GetAdapters() =>
+        GetAllAdapters().Where(FilterFunc).ToArray();
 
     /// <summary>
     /// Retrieves all registered adapters, regardless of enabled status.

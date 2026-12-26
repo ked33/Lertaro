@@ -34,6 +34,17 @@ public sealed class AutoCADFileDialogAdapterTests
     }
 
     [TestMethod]
+    public void CancelledNavigationDoesNotInspectOrScheduleACommit()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+
+        var adapter = new AutoCADFileDialogAdapter();
+        Assert.AreEqual(DialogNavigationResult.Cancelled,
+            adapter.NavigateWithResult(IntPtr.Zero, @"C:\Target", cancellation.Token, cancellation.Token.WaitHandle));
+    }
+
+    [TestMethod]
     public void IsAnOpenSaveDialogAdapter()
     {
         var adapter = new AutoCADFileDialogAdapter();

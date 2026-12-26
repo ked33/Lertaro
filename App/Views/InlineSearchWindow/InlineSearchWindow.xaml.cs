@@ -122,6 +122,7 @@ public partial class InlineSearchWindow : Window, ISearchWindow
         };
         _activeTimer.Start();
 
+        SearchBox.SearchTextBox.GotKeyboardFocus += (_, _) => _manager.PrepareSearchFolder();
         SearchBox.SearchTextBox.TextChanged += (s, e) =>
         {
             if (_isImeComposing) return;
@@ -136,6 +137,7 @@ public partial class InlineSearchWindow : Window, ISearchWindow
                 _searchText = SearchBox.SearchTextBox.Text;
                 LstResults.SelectedIndex = -1;
                 _inputHandler.ResetUserNavigation();
+                if (!string.IsNullOrWhiteSpace(_searchText)) _manager.PrepareSearchFolder();
                 _viewModel.SearchQuery = _searchText;
             }
 

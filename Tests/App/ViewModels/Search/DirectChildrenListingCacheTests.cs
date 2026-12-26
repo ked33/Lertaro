@@ -29,6 +29,19 @@ public sealed class DirectChildrenListingCacheTests
     }
 
     [TestMethod]
+    public async Task ClearReleasesParkedSessionAndAllowsFreshWalk()
+    {
+        using var dir = new TempDirectory("a.txt");
+        var cache = new DirectChildrenListingCache();
+        var first = await cache.GetAsync(dir.Path);
+        cache.Clear();
+        cache.Clear();
+        dir.Add("b.txt");
+        Assert.HasCount(1, first);
+        Assert.HasCount(2, await cache.GetAsync(dir.Path));
+    }
+
+    [TestMethod]
     public async Task GetAsync_SecondCallForTheSameFolder_ReusesTheListingWithoutRewalking()
     {
         using var dir = new TempDirectory("a.txt");
