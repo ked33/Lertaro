@@ -124,6 +124,19 @@ public static class Logger
     /// </summary>
     public static string LogDir => _logDir;
 
+    /// <summary>
+    /// Flushes the current log without changing the writer or rolling the file.
+    /// Crash paths call this once after their final diagnostic line.
+    /// </summary>
+    public static void Flush()
+    {
+        lock (LogLock)
+        {
+            try { _writer?.Flush(); }
+            catch { /* A crash report must never throw again while being written. */ }
+        }
+    }
+
     public static LogLevel MinimumLevel
     {
         get => _minimumLevel;

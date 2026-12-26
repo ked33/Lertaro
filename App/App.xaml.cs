@@ -32,6 +32,7 @@ public partial class App : Application
     private bool _startupInitialized;
     private System.IO.FileStream? _settingsSession;
     public static HookIpcClient? HookClient { get; private set; }
+    private Helpers.App.AppCrashJournal? _crashJournal;
 
     // Held for the process lifetime so its hotkey registration and message window stay alive.
     private Services.QuickPanel.QuickPanelManager? _quickPanelManager;
@@ -44,6 +45,18 @@ public partial class App : Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         Services.AppLifecycle.AppRestartService.WaitForParentExit(e.Args);
+
+        // Set up the logger and exception sinks before startup work begins. The logger uses the same
+        // per-user directory as the rest of the app and keeps a bounded history across launches.
+        Logger.Initialize("app.log", overwrite: false);
+        AppDomain.CurrentDomain.UnhandledException += (s, args) => Helpers.App.AppCrashHandler.LogException("AppDomain UnhandledException", args.ExceptionObject as Exception);
+        DispatcherUnhandledException += _dispatcherExceptionHandler.Handle;
+        TaskScheduler.UnobservedTaskException += (s, args) =>
+        {
+            Helpers.App.AppCrashHandler.LogException("TaskScheduler UnobservedTaskException", args.Exception);
+            args.SetObserved();
+        };
+
         // The shell worker pool is built here rather than on the first shell action, so that no click ever
         // asks the loader for a thread while a third-party shell extension is holding it (see ShellThread).
         ShellThread.Start();
@@ -74,15 +87,6 @@ public partial class App : Application
             Shutdown(1);
             return;
         }
-        // Initialize logger only after the user's data is accessible.
-        Logger.Initialize("app.log", overwrite: true);
-
-        // Global exception handlers, registered as early as possible: anything thrown before the old
-        // registration point (UserSettings.Load, hook client startup, ...) crashed with no log at all.
-        AppDomain.CurrentDomain.UnhandledException += (s, args) => Helpers.App.AppCrashHandler.LogException("AppDomain UnhandledException", args.ExceptionObject as Exception);
-        DispatcherUnhandledException += _dispatcherExceptionHandler.Handle;
-        TaskScheduler.UnobservedTaskException += (s, args) => { Helpers.App.AppCrashHandler.LogException("TaskScheduler UnobservedTaskException", args.Exception); args.SetObserved(); };
-
         string? transferMessage;
         try { _settingsSession = SettingsTransferRestart.StartSession(e.Args, out transferMessage); }
         catch (Exception ex)
@@ -160,6 +164,8 @@ public partial class App : Application
             Shutdown();
             return;
         }
+
+        _crashJournal = Helpers.App.AppCrashJournal.Start();
 
         HookClient = new HookIpcClient();
         PluginSdkBridge.ConfigureExplorerPathTracking();
@@ -340,6 +346,8 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _crashJournal?.MarkCleanExit();
+        _crashJournal = null;
         if (!_startupInitialized)
         {
             _settingsSession?.Dispose();

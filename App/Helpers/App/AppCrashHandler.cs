@@ -15,6 +15,7 @@ public static class AppCrashHandler
     {
         var details = ex != null ? ex.ToString() : "Null exception object";
         Logger.Log($"CRITICAL CRASH ({source}):\n{details}", LogLevel.Error);
+        Logger.Flush();
         if (!showDialog)
             return;
 
