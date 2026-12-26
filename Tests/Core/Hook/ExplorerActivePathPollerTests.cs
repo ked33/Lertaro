@@ -140,6 +140,7 @@ public sealed class ExplorerActivePathPollerTests
         private readonly IntPtr _hwnd;
         private readonly int _asksBeforeMatch;
         private int _asks;
+        internal int AskCount => Volatile.Read(ref _asks);
 
         private readonly string? _path;
         internal LateMatchingAdapter(IntPtr hwnd, int asksBeforeMatch, string? path = null)
@@ -376,6 +377,8 @@ public sealed class ExplorerActivePathPollerTests
         Assert.IsTrue(replaced.Wait(TimeSpan.FromSeconds(15)),
             "nothing re-asked, so the card keeps the anchorless placement until the user moves the focus away and back");
         Assert.AreSame(adapter, tracker.ActiveAdapter);
+        Assert.AreEqual(3, adapter.AskCount,
+            "repeated requests for one dialog must share one bounded retry chain");
     }
 
     [TestMethod]
@@ -406,13 +409,29 @@ public sealed class ExplorerActivePathPollerTests
     }
 
     [TestMethod]
+    public void PendingDialogAdapterRederivation_IsDroppedWhenTheWindowIsDeactivated()
+    {
+        var hwnd = NextSentinel();
+        var adapter = new LateMatchingAdapter(hwnd, asksBeforeMatch: int.MaxValue);
+        FileDialogAdapterRegistry.Register(adapter);
+
+        using var tracker = new ExplorerTracker { ActiveHwnd = hwnd };
+        tracker.RederiveActiveDialogAdapterIfStale();
+        tracker.DeactivateWindow();
+
+        Thread.Sleep(500);
+
+        Assert.AreEqual(1, adapter.AskCount,
+            "the queued retry must be discarded before it enters a deactivated dialog");
+    }
+
+    [TestMethod]
     public void UpdatePath_ADialogClaim_IsNotHeldUpByTheReAsk()
     {
         // In the App the claim arrives on the IPC mirror thread, which carries every event the hook sends.
-        // Re-asking is a bounded cross-process read repeated on a timer, so it belongs on its own thread:
-        // inlining it would hold the mirror for the whole retry budget, which is what commit 2acff94 was
-        // written to stop. A stand-in that never matches spends every re-ask, so an inlined loop would take
-        // the full gap times the limit here rather than returning at once.
+        // Re-asking is a bounded cross-process read dispatched by the shared quiet-period scheduler, so it
+        // must not run inline on the mirror thread. A stand-in that never matches spends every re-ask, so an
+        // inlined loop would take the full gap times the limit here rather than returning at once.
         var hwnd = NextSentinel();
         FileDialogAdapterRegistry.Register(new LateMatchingAdapter(hwnd, asksBeforeMatch: int.MaxValue));
 

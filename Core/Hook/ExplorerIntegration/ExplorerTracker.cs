@@ -7,10 +7,6 @@ public class ExplorerTracker : IDisposable
 {
     internal object StateLock { get; } = new();
 
-    // The gap between re-asks of a dialog this process could not measure -- ExplorerActivePathPoller's own
-    // quiet period, which is the gap its equivalent retry gets.
-    private const int DialogRematchGapMs = 200;
-
     // The window a re-derivation chain is already running for. Cleared whenever the tracked window's adapters
     // are re-derived, because Windows hands out the same handle again and a stale mark would then suppress the
     // re-ask a genuinely new dialog needs.
@@ -209,6 +205,7 @@ public class ExplorerTracker : IDisposable
     internal void ApplyWindow(IntPtr hwnd, WindowMatch match)
     {
         _rederivedFor = IntPtr.Zero;
+        _pathPoller.ResetDialogAdapterRederivation();
         _activeHwnd = hwnd;
         ActiveAdapter = match.Dialog;
         ActiveInlineAdapter = match.Inline;
@@ -252,12 +249,12 @@ public class ExplorerTracker : IDisposable
     /// the "Breadcrumb Parent" required by StandardFileDialogAdapter. A non-null adapter can therefore
     /// still be wrong, leaving the card without a file list or the correct TargetIsFolderOnly value.
     ///
-    /// Retry off the calling thread to avoid blocking IPC mirroring and geometry measurement. Use the
-    /// Hook process's retry count and read budget. Recheck adapter identity even if no path event arrived.
+    /// Retry through ExplorerActivePathPoller's shared quiet-period scheduler to avoid blocking IPC mirroring
+    /// and geometry measurement. Use the Hook process's retry count and read budget. Recheck adapter identity
+    /// even if no path event arrived.
     ///
-    /// ponytail: one bounded chain per dialog makes at most twelve reads. A dialog that finishes later
-    /// is picked up on the next activation. Continuous recovery would require App-side polling, as in
-    /// <see cref="ExplorerActivePathPoller"/>, instead of relying solely on mirrored Hook state.
+    /// ponytail: one bounded chain per dialog makes at most twelve reads. A window transition clears the
+    /// queued retry before the shared scheduler enters the old host.
     /// </remarks>
     public void RederiveActiveDialogAdapterIfStale()
     {
@@ -272,67 +269,56 @@ public class ExplorerTracker : IDisposable
             _rederivedFor = hwnd;
         }
 
-        Task.Run(() =>
+        _pathPoller.RequestDialogAdapterRederivation(hwnd);
+    }
+
+    internal bool TryRederiveActiveDialogAdapter(IntPtr hwnd, int ask)
+    {
+        IFileDialogAdapter? held;
+        lock (StateLock)
         {
-            for (var ask = 1; ask <= ExplorerActivePathPoller.UnclaimedDialogRetryLimit; ask++)
-            {
-                if (ask > 1) Thread.Sleep(DialogRematchGapMs);
+            if (_activeHwnd != hwnd || !_isActiveWindowDialog) return false;
+            held = ActiveAdapter;
+        }
 
-                IFileDialogAdapter? held;
-                lock (StateLock)
-                {
-                    if (_activeHwnd != hwnd) return;
-                    held = ActiveAdapter;
-                }
+        var sbClass = new StringBuilder(256);
+        ExplorerNativeHooks.GetClassName(hwnd, sbClass, sbClass.Capacity);
+        var fresh = MatchFileDialogAdapter(hwnd, sbClass.ToString(), GetProcessName(hwnd),
+            TimeSpan.FromMilliseconds(ExplorerActivePathPoller.RetryReadBudgetMs));
 
-                var sbClass = new StringBuilder(256);
-                ExplorerNativeHooks.GetClassName(hwnd, sbClass, sbClass.Capacity);
-                var fresh = MatchFileDialogAdapter(hwnd, sbClass.ToString(), GetProcessName(hwnd),
-                    TimeSpan.FromMilliseconds(ExplorerActivePathPoller.RetryReadBudgetMs));
+        // Only a different answer is a repair. Never demote to null here: a dialog that has begun torn down
+        // answers "not a file dialog" to a re-read, and adopting that would take the card away from under a
+        // user who is still looking at it, while RefreshActiveWindowAdapters is the right place to do that.
+        if (fresh is null || ReferenceEquals(fresh, held)) return false;
 
-                // Only a different answer is a repair. Never demote to null here: a dialog that has begun
-                // torn down answers "not a file dialog" to a re-read, and adopting that would take the card
-                // away from under a user who is still looking at it, while RefreshActiveWindowAdapters is
-                // the right place to make that call.
-                if (fresh is null || ReferenceEquals(fresh, held)) continue;
+        lock (StateLock)
+        {
+            // The window or adapter this was about is gone by now, so this answer belongs to nothing.
+            if (_activeHwnd != hwnd || !_isActiveWindowDialog || !ReferenceEquals(ActiveAdapter, held)) return false;
+            ActiveAdapter = fresh;
+            _isActiveWindowDialog = true;
+            Volatile.Write(ref _matchedDialogHwnd, hwnd);
+        }
 
-                lock (StateLock)
-                {
-                    // The window this was about is gone by now, so this answer belongs to nothing.
-                    if (_activeHwnd != hwnd) return;
-                    ActiveAdapter = fresh;
-                    _isActiveWindowDialog = true;
-                    Volatile.Write(ref _matchedDialogHwnd, hwnd);
-                }
-
-                Logger.Log(
-                    $"[ExplorerTracker] Dialog 0x{hwnd:x} re-derived on re-ask {ask}: "
-                    + $"{held?.GetType().Name ?? "none"} -> {fresh.GetType().Name}.",
-                    LogLevel.Debug);
-                // The dialog can be measured now, which is the edge the card hangs from: same signal the
-                // mirrored move uses, because what changed is exactly that -- an input to the placement.
-                MoveActiveWindow();
-                // And its path has never been read, because every attempt before this one had no adapter to
-                // ask. A dialog that has finished building raises nothing further, and the poller stops
-                // retrying once the window is claimed (ExplorerActivePathPoller.RetryUnclaimedDialog), so
-                // without a demand here the card keeps the empty scope it summoned with and searches nothing.
-                // Immediate, because this is precisely the "no foreground change will ever come" case that
-                // RequestHostPathRead's own comment names.
-                RequestHostPathRead(immediate: true);
-                return;
-            }
-
-            Logger.Log(
-                $"[ExplorerTracker] Dialog 0x{hwnd:x} still resolves to the same adapter after "
-                + $"{ExplorerActivePathPoller.UnclaimedDialogRetryLimit} re-asks.",
-                LogLevel.Debug);
-        });
+        Logger.Log(
+            $"[ExplorerTracker] Dialog 0x{hwnd:x} re-derived on re-ask {ask}: "
+            + $"{held?.GetType().Name ?? "none"} -> {fresh.GetType().Name}.",
+            LogLevel.Debug);
+        // The dialog can be measured now, which is the edge the card hangs from: same signal the mirrored
+        // move uses, because what changed is exactly that -- an input to the placement.
+        MoveActiveWindow();
+        // Its path has never been read, because every attempt before this one had no adapter to ask. A dialog
+        // that has finished building raises nothing further, so demand a path read on the shared scheduler.
+        RequestHostPathRead(immediate: true);
+        return true;
     }
 
     public void SetActiveInlineAdapterDirectly(IInlineSearchAdapter? adapter, IntPtr hwnd)
     {
         lock (StateLock)
         {
+            _rederivedFor = IntPtr.Zero;
+            _pathPoller.ResetDialogAdapterRederivation();
             ActiveInlineAdapter = adapter;
             _activeHwnd = hwnd;
             IsExplorerOrDesktopActive = adapter != null;

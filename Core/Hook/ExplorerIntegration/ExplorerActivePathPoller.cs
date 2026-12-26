@@ -37,6 +37,10 @@ internal sealed class ExplorerActivePathPoller : IDisposable
     private readonly ExplorerHostReadFloor _readFloor = new();
     private readonly ExplorerTracker _tracker;
     private readonly Func<IntPtr> _getForeground;
+    private readonly Lock _dialogRetryLock = new();
+    private IntPtr _dialogRetryFor;
+    private int _dialogRetryLeft;
+    private bool _dialogRetryPending;
     private bool _disposed;
 
     // The budget belongs to the window, not to the poller: one dialog that never becomes interesting must not
@@ -61,6 +65,38 @@ internal sealed class ExplorerActivePathPoller : IDisposable
     // A successful classification already sampled this activation. Do not immediately ask the
     // same adapter for a second COM/UIA read. Empty samples still use the normal retry path.
     public void NoteClassificationRead(IntPtr hwnd) => _readFloor.NoteRead(hwnd, Environment.TickCount64);
+
+    internal void RequestDialogAdapterRederivation(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return;
+
+        lock (_dialogRetryLock)
+        {
+            if (_dialogRetryFor != hwnd)
+            {
+                _dialogRetryFor = hwnd;
+                _dialogRetryLeft = UnclaimedDialogRetryLimit;
+                _dialogRetryPending = false;
+            }
+
+            if (_dialogRetryPending || _dialogRetryLeft <= 0) return;
+            _dialogRetryPending = true;
+        }
+
+        // Adapter re-derivation shares the path poller's quiet-period queue. A foreground/path request and
+        // an adapter retry therefore cannot create two overlapping reads into the same host.
+        _scheduler.RunWhenQuiet();
+    }
+
+    internal void ResetDialogAdapterRederivation()
+    {
+        lock (_dialogRetryLock)
+        {
+            _dialogRetryFor = IntPtr.Zero;
+            _dialogRetryLeft = 0;
+            _dialogRetryPending = false;
+        }
+    }
 
     public void Poll(ExplorerTracker tracker, uint eventType, IntPtr eventHwnd)
     {
@@ -140,6 +176,7 @@ internal sealed class ExplorerActivePathPoller : IDisposable
     public void Dispose()
     {
         _disposed = true;
+        ResetDialogAdapterRederivation();
         _readFloor.ClearCardOnScreen();
         _scheduler.Dispose();
     }
@@ -173,6 +210,48 @@ internal sealed class ExplorerActivePathPoller : IDisposable
             RequestHostPathRead();
         }
         else _readFloor.ClearCardOnScreen();
+    }
+
+    private void RetryDialogAdapter(ExplorerTracker tracker)
+    {
+        IntPtr hwnd;
+        lock (_dialogRetryLock)
+        {
+            if (!_dialogRetryPending) return;
+            _dialogRetryPending = false;
+            hwnd = _dialogRetryFor;
+            if (_dialogRetryLeft <= 0) return;
+            _dialogRetryLeft--;
+        }
+
+        // ApplyWindow clears the pending state when the active window changes. This second check covers a
+        // change that races with the timer callback and keeps a late callback from entering the old host.
+        if (tracker.ActiveHwnd != hwnd || !tracker.IsActiveWindowDialog)
+        {
+            ResetDialogAdapterRederivation();
+            return;
+        }
+
+        var changed = tracker.TryRederiveActiveDialogAdapter(hwnd,
+            UnclaimedDialogRetryLimit - _dialogRetryLeft);
+        if (changed || tracker.ActiveHwnd != hwnd || !tracker.IsActiveWindowDialog)
+        {
+            ResetDialogAdapterRederivation();
+            return;
+        }
+
+        var schedule = false;
+        lock (_dialogRetryLock)
+        {
+            if (_dialogRetryFor == hwnd && _dialogRetryLeft > 0 && !_dialogRetryPending)
+            {
+                _dialogRetryPending = true;
+                schedule = true;
+            }
+        }
+
+        if (schedule)
+            _scheduler.RunWhenQuiet();
     }
 
     private void RetryUnclaimedDialog(ExplorerTracker tracker, IntPtr foreground)
@@ -215,6 +294,8 @@ internal sealed class ExplorerActivePathPoller : IDisposable
         // A paced request must finish even if the user types only one character and the host goes quiet.
         if (!hostReadAllowed && _readFloor.HasPendingRead && !_disposed)
             _scheduler.RunWhenQuiet();
+
+        RetryDialogAdapter(tracker);
 
         var currentFg = _getForeground();
         if (currentFg != IntPtr.Zero && currentFg != tracker.ActiveHwnd)
