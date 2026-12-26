@@ -294,8 +294,7 @@ public class ExplorerTracker : IDisposable
                 // torn down answers "not a file dialog" to a re-read, and adopting that would take the card
                 // away from under a user who is still looking at it, while RefreshActiveWindowAdapters is
                 // the right place to make that call.
-                if (fresh is null || (fresh.GetType() == held?.GetType()
-                    && fresh.TargetIsFolderOnly == held.TargetIsFolderOnly)) continue;
+                if (fresh is null || ReferenceEquals(fresh, held)) continue;
 
                 lock (StateLock)
                 {
