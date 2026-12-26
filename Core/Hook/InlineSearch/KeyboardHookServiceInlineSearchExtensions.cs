@@ -58,6 +58,15 @@ internal static class KeyboardHookServiceInlineSearchExtensions
 
         var processName = ForegroundProcessGate.GetProcessNameWithoutExtension(fgPid);
 
+        // Arke's custom context menu is rendered by GPUI and does not enter the Win32 menu loop. Its
+        // visible UIA Menu must be checked before adapter activation, otherwise the first character
+        // opens inline search while the user is navigating that menu with keyboard accelerators.
+        if (processName.Equals("arke", StringComparison.OrdinalIgnoreCase)
+            && UiaContextMenuDetector.IsOpenFor(fgHwnd))
+        {
+            return false;
+        }
+
         // Guarded rather than left to Logger.Log's own level check: this runs for every key pressed outside
         // a recognised text box, and string.Format would build the message even with Debug logging off.
         if (Logger.IsEnabled(LogLevel.Debug))

@@ -104,7 +104,8 @@ internal static class QuickNavigationTriggerGate
 
         var sbClass = new StringBuilder(256);
         Native.GetClassName(hwndUnderCursor, sbClass, sbClass.Capacity);
-        return PluginPerformanceMonitor.Measure(adapter, () => adapter.CanShowQuickNav(hwndUnderCursor, sbClass.ToString()));
+        return PluginPerformanceMonitor.Measure(adapter, () =>
+            adapter.CanShowQuickNav(hwndUnderCursor, sbClass.ToString(), x, y));
     }
 
     // An adapter component may still be disabled as a whole, but its EnableInlineSearch setting must not

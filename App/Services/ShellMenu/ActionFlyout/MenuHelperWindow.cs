@@ -17,6 +17,7 @@ namespace Lertaro.App.Services.ShellMenu.ActionFlyout;
 internal sealed class MenuHelperWindow : Window, ITransientHostWindow
 {
     private const uint MoveOnly = Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE;
+    private const uint ParkWithoutActivation = Native.SWP_NOSIZE | Native.SWP_NOACTIVATE;
     private static MenuHelperWindow? _shared;
     private IntPtr _returnFocusTo;
     private Point _origin;
@@ -93,8 +94,10 @@ internal sealed class MenuHelperWindow : Window, ITransientHostWindow
         var point = Fit(_origin, area, (int)Math.Ceiling(ActualWidth * scale.X), (int)Math.Ceiling(ActualHeight * scale.Y));
         // The HWND already exists. Move both physical coordinates and activate in
         // one operation. A later resize must never reclaim focus from another app.
-        if (!Native.SetWindowPos(HandleIfCreated, IntPtr.Zero, point.X, point.Y, 0, 0,
-            activate ? Native.SWP_NOSIZE : MoveOnly))
+        if (activate) Topmost = true;
+        var insertAfter = activate ? Native.HWND_TOPMOST : IntPtr.Zero;
+        var flags = activate ? Native.SWP_NOSIZE | Native.SWP_SHOWWINDOW : MoveOnly;
+        if (!Native.SetWindowPos(HandleIfCreated, insertAfter, point.X, point.Y, 0, 0, flags))
             WindowParking.PlaceAtPoint(this, point.X, point.Y);
     }
 
@@ -108,7 +111,9 @@ internal sealed class MenuHelperWindow : Window, ITransientHostWindow
         var target = _returnFocusTo;
         _returnFocusTo = IntPtr.Zero;
         const int offScreen = (int)WindowParking.OffScreen;
-        if (!Native.SetWindowPos(HandleIfCreated, IntPtr.Zero, offScreen, offScreen, 0, 0, MoveOnly))
+        Topmost = false;
+        if (!Native.SetWindowPos(HandleIfCreated, Native.HWND_NOTOPMOST, offScreen, offScreen, 0, 0,
+            ParkWithoutActivation))
             WindowParking.Park(this);
         if (!keepRows) _scroll.Content = null;
         _scroll.ScrollToTop();

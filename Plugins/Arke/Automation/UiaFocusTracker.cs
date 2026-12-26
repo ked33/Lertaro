@@ -39,4 +39,26 @@ internal static class UiaFocusTracker
 
         return _lastResult;
     }
+
+    internal static bool IsFileListPoint(int screenX, int screenY)
+    {
+        try
+        {
+            var element = AutomationElement.FromPoint(new System.Windows.Point(screenX, screenY));
+            for (var current = element; current != null;
+                 current = TreeWalker.RawViewWalker.GetParent(current))
+            {
+                if (IsFileListControlType(current.Current.ControlType)) return true;
+            }
+        }
+        catch (Exception ex) when (ex is ElementNotAvailableException or InvalidOperationException
+            or System.Runtime.InteropServices.COMException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+
+        return false;
+    }
+
+    internal static bool IsFileListControlType(ControlType controlType) => controlType == ControlType.List;
 }

@@ -1,5 +1,6 @@
 using Lertaro.Core.Hook;
 using Lertaro.Core.Hook.InlineSearch;
+using System.Windows.Automation;
 
 namespace Lertaro.Core.Tests.Hook.InlineSearch;
 
@@ -25,5 +26,13 @@ public sealed class KeyboardHookServiceInlineSearchExtensionsTests
         Assert.IsFalse(service.HandleInlineSearchKeys(0x41,
             new KeyboardNativeMethods.KBDLLHOOKSTRUCT { vkCode = 0x41, flags = flags }, IntPtr.Zero));
         Assert.AreEqual(0, characters);
+    }
+
+    [TestMethod]
+    public void UiaContextMenuDetector_OnlyVisibleMenusAreContextMenus()
+    {
+        Assert.IsTrue(UiaContextMenuDetector.IsVisibleMenu(ControlType.Menu, isOffscreen: false));
+        Assert.IsFalse(UiaContextMenuDetector.IsVisibleMenu(ControlType.Menu, isOffscreen: true));
+        Assert.IsFalse(UiaContextMenuDetector.IsVisibleMenu(ControlType.List, isOffscreen: false));
     }
 }

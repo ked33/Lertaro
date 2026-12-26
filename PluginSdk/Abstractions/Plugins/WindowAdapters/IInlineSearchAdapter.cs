@@ -73,6 +73,13 @@ public interface IInlineSearchAdapter : IPluginComponent
     bool CanShowQuickNav(IntPtr hwndUnderCursor, string classNameUnderCursor) => CanTrigger(hwndUnderCursor, classNameUnderCursor);
 
     /// <summary>
+    /// Determines whether Quick Navigation may be shown at a screen point inside this host. The default
+    /// preserves the child-window check above for adapters that do not need point-level hit testing.
+    /// </summary>
+    bool CanShowQuickNav(IntPtr hwndUnderCursor, string classNameUnderCursor, int screenX, int screenY) =>
+        CanShowQuickNav(hwndUnderCursor, classNameUnderCursor);
+
+    /// <summary>
     /// Returns the full list of items currently available in the target control.
     /// When non-empty, the inline search filters this list instead of querying the
     /// global search service. Return an empty enumerable (default) to fall back to

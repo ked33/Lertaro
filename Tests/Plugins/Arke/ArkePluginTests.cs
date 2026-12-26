@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Windows.Automation;
 
 namespace Lertaro.Plugins.Arke.Tests;
 
@@ -38,6 +39,14 @@ public sealed class ArkePluginTests
 
         var quickNav = fields.Single(f => f.Key == "EnableQuickNav");
         Assert.AreEqual(true, quickNav.DefaultValue);
+    }
+
+    [TestMethod]
+    public void QuickNavPointGateAcceptsOnlyListControls()
+    {
+        Assert.IsTrue(UiaFocusTracker.IsFileListControlType(ControlType.List));
+        Assert.IsFalse(UiaFocusTracker.IsFileListControlType(ControlType.Tree));
+        Assert.IsFalse(UiaFocusTracker.IsFileListControlType(ControlType.Tab));
     }
 
     [TestMethod]
