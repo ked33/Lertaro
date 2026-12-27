@@ -22,6 +22,8 @@ internal static class FzfFuzzyMatcher
         if (enableFastPaths && m == 1 && n <= FzfAlgorithm.MaxV2Cells
             && (caseSensitive || System.Text.Ascii.IsValid(text)))
             return FuzzyMatchSingle(text, pattern[0], caseSensitive, scheme);
+        if (enableFastPaths && slab != null && slab.TryReuse(text, pattern, caseSensitive, scheme, out var cached))
+            return cached;
         if (!FzfScoring.FindFuzzyScope(text, pattern, caseSensitive, out var minIdx, out var maxIdx))
             return FzfMatchResult.NoMatch;
 
@@ -95,13 +97,22 @@ internal static class FzfFuzzyMatcher
 
         var f0 = first[0];
         var width = lastIdx - f0 + 1;
-        var matrixLength = m * width;
+        // Shared slabs must keep their full layout: tie-breaking can observe cells
+        // left by earlier matches. Only a private, zero-initialized matrix can be packed.
+        var compact = enableFastPaths && slab == null;
+        if (compact && width == m)
+            return FzfScoring.Contiguous(minIdx + f0, bonus.AsSpan(f0, m));
+
+        // Row i needs i preceding and m-1-i following characters. Its live band shifts right
+        // one column per row, leaving a zero sentinel before it for the left neighbor.
+        var stride = compact ? width - m + 1 : width;
+        var matrixLength = (m - 1) * stride + width;
         var scores = slab?.Scores(matrixLength) ?? new short[matrixLength];
         var consecutive = slab?.Consecutive(matrixLength) ?? new short[matrixLength];
 
         var inGap = false;
         short previous = 0;
-        for (var col = f0; col <= lastIdx; col++)
+        for (var col = f0; col < f0 + stride; col++)
         {
             var rel = col - f0;
             if (chars[col] == firstPatternChar)
@@ -128,8 +139,8 @@ internal static class FzfFuzzyMatcher
         {
             // Text is already folded. Fold this pattern character once per row, not per DP cell.
             var patternChar = caseSensitive ? pattern[pidx] : FzfCharTables.ToLower(pattern[pidx]);
-            var row = pidx * width;
-            var previousRow = row - width;
+            var row = pidx * stride;
+            var previousRow = row - stride;
             inGap = false;
             var start = first[pidx];
             var startRel = start - f0;
@@ -138,7 +149,8 @@ internal static class FzfFuzzyMatcher
                 scores[row + startRel - 1] = 0;
                 consecutive[row + startRel - 1] = 0;
             }
-            for (var col = start; col <= lastIdx; col++)
+            var end = Math.Min(lastIdx, f0 + stride - 1 + pidx);
+            for (var col = start; col <= end; col++)
             {
                 var rel = col - f0;
                 var s2 = rel > 0
@@ -189,8 +201,13 @@ internal static class FzfFuzzyMatcher
             }
         }
 
-        var startIndex = FzfBacktrack.BacktrackStart(scores, consecutive, first, f0, width, m, maxScorePos);
-        return new FzfMatchResult(minIdx + startIndex, minIdx + maxScorePos + 1, maxScore);
+        var startIndex = FzfBacktrack.BacktrackStart(scores, consecutive, first, f0, stride, m, maxScorePos);
+        var result = new FzfMatchResult(minIdx + startIndex, minIdx + maxScorePos + 1, maxScore);
+        if (enableFastPaths)
+            // Keep the entire scope for Unicode: case mapping during scope discovery
+            // and during scoring may find different occurrences.
+            slab?.Remember(text[..maxIdx], pattern, caseSensitive, scheme, result);
+        return result;
     }
 
     // Character counterpart of FzfByteMatcher.FuzzyMatchSingle; non-ASCII names reach this after one

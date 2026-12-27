@@ -6,6 +6,66 @@ namespace Lertaro.Core.Tests.IndexV2.Search;
 public sealed class NameSearchTests
 {
     [TestMethod]
+    public void SearchStreaming_DenseResultsPreserveSiblingPathsAtTheDepthLimit()
+    {
+        var entries = new List<FileRecord> { LiveIndexFixture.Root() };
+        for (ulong id = 2; id <= 514; id++)
+            entries.Add(new FileRecord(id, id - 1, $"d{id}", FileRecordFlags.Directory));
+        for (ulong i = 0; i < 1100; i++)
+            entries.Add(new FileRecord(515 + i, i % 2 == 0 ? 514UL : 510UL, $"target-{i}.txt", FileRecordFlags.None, (long)i));
+        using var fixture = LiveIndexFixture.Build("Z", entries);
+        var rows = new List<SearchResult>();
+        IndexV2Searcher.SearchStreaming(fixture.Index, "target", int.MaxValue, rows.Add, CancellationToken.None);
+
+        Assert.HasCount(1100, rows);
+        fixture.Index.Read<object?>((snapshot, delta) =>
+        {
+            foreach (var row in rows)
+            {
+                var index = snapshot.FirstRowForId((ulong)row.Metadata.Size + 515);
+                Assert.AreEqual(delta.GetFullPath(index), row.Path);
+            }
+            return null;
+        });
+    }
+
+    [TestMethod]
+    public void SearchStreaming_MultipleChunksKeepRankKeysAndTiedRowsAcrossFilters()
+    {
+        var entries = new List<FileRecord> { LiveIndexFixture.Root() };
+        for (var i = 0; i < 18000; i++)
+            entries.Add(new FileRecord((ulong)i + 2, 1, $"Report-{i:D5}.txt", FileRecordFlags.None, i));
+        entries.Add(new FileRecord(18002, 1, "Report-00000.txt", FileRecordFlags.None, 18000));
+        entries.Add(new FileRecord(18003, 1, "Report-other.md", FileRecordFlags.None));
+        using var fixture = LiveIndexFixture.Build("Z", entries);
+        var rows = new List<SearchResult>();
+        IndexV2Searcher.SearchStreaming(fixture.Index, "report", int.MaxValue, rows.Add, CancellationToken.None,
+            fileNameFilter: "*.txt");
+
+        Assert.HasCount(18001, rows);
+        CollectionAssert.AreEqual(Enumerable.Range(0, 18001).Select(i => (long)i).ToArray(), rows.Select(r => r.Metadata.Size).ToArray());
+        Assert.IsTrue(rows.All(row => row.RankSortKey == rows[0].RankSortKey));
+    }
+
+    [TestMethod]
+    public void SearchStreaming_RefinedKeysMatchTheHighlightMaskOnOverlapsAndNormalizedNames()
+    {
+        string[] names = ["aaa.txt", "aaa_aaa", "aaaaaa", "baaaaa-aaA-aaaaaaa.txt", "aaaAAA-aaa", "aAaa", "b-AAA", "报告ＡＡＡ", "a-a-a", "e\u0301aaa"];
+        var entries = names.Select((name, i) => new FileRecord((ulong)i + 2, 1, name, FileRecordFlags.None));
+        using var fixture = LiveIndexFixture.Build("Z", entries.Prepend(LiveIndexFixture.Root()));
+        var pattern = Core.SearchIndex.Fzf.FzfPattern.Parse("aaa");
+        var rows = new List<SearchResult>();
+        IndexV2Searcher.SearchStreaming(fixture.Index, "aaa", int.MaxValue, rows.Add, CancellationToken.None);
+
+        Assert.IsTrue(rows.Count >= 5);
+        foreach (var row in rows)
+        {
+            var rank = Core.SearchIndex.FuzzyMatcher.ComputeMatchRank(row.Name, pattern);
+            Assert.AreEqual(SearchResultRelevance.HighKey(rank), (uint)(row.RankSortKey >> 32), row.Name);
+        }
+    }
+
+    [TestMethod]
     [DataRow("report.txt", "*.md")]
     [DataRow("report报告.txt", "*.md")]
     public void SearchStreaming_WildcardRejectionOnlyKeepsTheDirectorySharingTheName(string name, string filter)

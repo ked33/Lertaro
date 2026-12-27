@@ -70,17 +70,7 @@ internal static class PathSearchFuzzy
         if (filePattern is { IsEmpty: false } || gate != null)
             RefineWithWeight(snapshot, delta, gate, filePattern, ranks, token);
 
-        var seen = new HashSet<int>();
-        var emitted = 0;
-        foreach (var rank in ranks)
-        {
-            token.ThrowIfCancellationRequested();
-            if (!seen.Add(rank.EntryIndex))
-                continue;
-            onResult(ResultBuilder.ToResult(snapshot, delta, rank));
-            if (++emitted >= limit)
-                break;
-        }
+        ResultBuilder.Publish(snapshot, delta, ranks, limit, onResult, token);
     }
 
     // Bounded refinement over the scanKeep-sized headroom set only -- filename weight (against
@@ -88,27 +78,30 @@ internal static class PathSearchFuzzy
     // mode has a directory part). Never rejects; FzfResultRank.ApplyWeight only adjusts sort order.
     internal static void RefineWithWeight(Snapshot snapshot, DeltaOverlay delta, PathGate? gate, FzfPattern? filePattern, List<FzfRank> ranks, CancellationToken token)
     {
-        var worker = gate != null ? SearchMatcher.RentWorker() : null;
+        var worker = SearchMatcher.RentWorker();
         try
         {
             for (var i = 0; i < ranks.Count; i++)
             {
                 token.ThrowIfCancellationRequested();
                 var rank = ranks[i];
-                var name = GetNameForEntry(snapshot, delta, rank.EntryIndex);
-                if (name.Length == 0)
+                var name = NameSearch.NameForRank(snapshot, delta, rank.EntryIndex, worker);
+                if (name.IsEmpty)
                     continue;
 
-                var weight = filePattern is { IsEmpty: false } ? HighlightMask.ComputeWeight(name, filePattern) : 1.0;
+                var weight = 1.0;
+                if (filePattern is { IsEmpty: false })
+                    weight = HighlightMask.TrySingleLiteralRank(name, filePattern, out var literal)
+                        ? literal.Weight : HighlightMask.ComputeWeight(name, filePattern);
                 if (gate != null)
-                    weight *= ComputeDirectoryWeight(snapshot, delta, gate, rank.EntryIndex, worker!);
+                    weight *= ComputeDirectoryWeight(snapshot, delta, gate, rank.EntryIndex, worker);
 
                 ranks[i] = FzfResultRank.ApplyWeight(rank, weight);
             }
         }
         finally
         {
-            if (worker != null) SearchMatcher.ReturnWorker(worker);
+            SearchMatcher.ReturnWorker(worker);
         }
         token.ThrowIfCancellationRequested();
         FzfRankRadixSorter.Sort(ranks);
@@ -122,16 +115,13 @@ internal static class PathSearchFuzzy
     private static double ComputeDirectoryWeight(Snapshot snapshot, DeltaOverlay delta, PathGate gate, int entryIndex, SearchMatcher.Worker worker)
     {
         if (entryIndex >= snapshot.Count)
-            return gate.ComputeWeightForPath(delta.GetParentPath(delta.Added[entryIndex - snapshot.Count]), worker);
+            return gate.DeltaParentWeight(delta.Added[entryIndex - snapshot.Count], worker);
         if (delta.BaseOverrides.TryGetValue(entryIndex, out var overrideRecord))
-            return gate.ComputeWeightForPath(delta.GetParentPath(overrideRecord), worker);
+            return gate.DeltaParentWeight(overrideRecord, worker);
 
         var parentIndex = snapshot.ParentIndexes[entryIndex];
         return parentIndex < 0 ? 1.0 : gate.ComputeWeight(parentIndex, worker);
     }
-
-    private static string GetNameForEntry(Snapshot snapshot, DeltaOverlay delta, int entryIndex)
-        => entryIndex >= snapshot.Count ? delta.Added[entryIndex - snapshot.Count].Name : delta.NameOf(entryIndex);
 
     private static PathGate SearchWithDirectory(Snapshot snapshot, DeltaOverlay delta, string dirQuery, FzfPattern? filePattern,
         FzfTopN topN, int keep, CancellationToken token, NameSearch.DirectoryContext directoryContext, string[]? fileNamePatterns, SearchCategoryFilter category)
@@ -182,16 +172,18 @@ internal static class PathSearchFuzzy
         return gate;
     }
 
-    private static void FanoutRange(Snapshot snapshot, DeltaOverlay delta, List<PathUniqueMatch> matches, int from, int to,
+    private static void FanoutRange(Snapshot snapshot, DeltaOverlay delta, List<UniqueMatch> matches, int from, int to,
         PathGate gate, SearchMatcher.Worker worker, FzfTopN topN, CancellationToken token, NameSearch.DirectoryContext directoryContext, Dictionary<int, bool>? membership,
         SearchCategoryFilter category)
     {
         var parentIndexes = snapshot.ParentIndexes;
+        var flags = snapshot.Flags;
+        var mayBeSuperseded = !delta.HasNoBaseChanges;
         for (var i = from; i < to; i++)
         {
             token.ThrowIfCancellationRequested();
             var m = matches[i];
-            var nameLenPoint = Math.Min(m.NameLen, 255) & 0xFF;
+            var nameLenPoint = Math.Min((int)(m.SortKey >> 32), 255);
             // Phase A already classified this name. Reuse its verdict for every row and avoid decoding
             // and applying the wildcard a second time during fanout.
             var admitsFile = m.AdmitsFile;
@@ -199,9 +191,9 @@ internal static class PathSearchFuzzy
             foreach (var row in snapshot.RowsForUid(m.Uid))
             {
                 token.ThrowIfCancellationRequested();
-                if (snapshot.IsDeleted(row) || delta.IsSuperseded(row))
+                if ((flags[row] & (ushort)FileRecordFlags.Deleted) != 0 || (mayBeSuperseded && delta.IsSuperseded(row)))
                     continue;
-                if (!(snapshot.IsDirectory(row) ? admitsDirectory : admitsFile)) continue;
+                if (!((flags[row] & (ushort)FileRecordFlags.Directory) != 0 ? admitsDirectory : admitsFile)) continue;
                 var parentIndex = parentIndexes[row];
                 if (parentIndex < 0)
                     continue;
@@ -216,7 +208,7 @@ internal static class PathSearchFuzzy
                 var totalScore = m.Score + dirScore;
                 var point2 = (ushort)(ushort.MaxValue - (uint)Math.Clamp(totalScore, 0, ushort.MaxValue));
                 var point3 = (ushort)((Math.Min((int)depth, 255) << 8) | nameLenPoint);
-                var sortKey = m.RankLow32 | ((ulong)point3 << 32) | ((ulong)point2 << 48);
+                var sortKey = (uint)m.SortKey | ((ulong)point3 << 32) | ((ulong)point2 << 48);
                 topN.Add(new FzfRank(row, totalScore, sortKey));
             }
         }
@@ -241,8 +233,7 @@ internal static class PathSearchFuzzy
                 if (filePattern != null && !SearchMatcherRow.TryMatchNameOrAliases(filePattern, record.Name, record.Aliases, record.ProviderIds, fileQueryLen, slab, out fileMatch))
                     continue;
 
-                var parentPath = delta.GetParentPath(record);
-                var dirScore = gate.VerifyPath(parentPath, worker);
+                var (dirScore, trailingSlash) = gate.VerifyDeltaParent(record, worker);
                 if (dirScore <= 0)
                     continue;
                 if (directoryFilterLower != null && !delta.GetFullPath(record).StartsWith(directoryFilterLower, StringComparison.OrdinalIgnoreCase))
@@ -253,7 +244,7 @@ internal static class PathSearchFuzzy
                     continue;
 
                 var rank = FzfResultRank.ForDefaultScheme(entryIndex, record.Name, fileMatch);
-                var relativeDepth = GetRelativeDepth(record.Name, parentPath);
+                var relativeDepth = GetRelativeDepth(record.Name, trailingSlash);
                 var point3 = (ushort)((Math.Min(relativeDepth, 255) << 8) | (Math.Min(record.Name.Length, 255) & 0xFF));
                 var sortKey = rank.SortKey;
                 sortKey &= ~(0xFFFFUL << 32);
@@ -317,9 +308,9 @@ internal static class PathSearchFuzzy
 
     // DeltaPathBuilder adds a backslash unless the parent already ends with one. Count that
     // separator and any in the name without walking the parent chain and building the path again.
-    private static int GetRelativeDepth(string name, string parentPath)
+    private static int GetRelativeDepth(string name, bool trailingSlash)
     {
-        var count = parentPath[^1] == '\\' ? 0 : 1;
+        var count = trailingSlash ? 0 : 1;
         foreach (var ch in name)
             if (ch is '\\' or '/')
                 count++;

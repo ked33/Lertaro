@@ -37,6 +37,9 @@ internal static class FzfByteMatcher
             return FzfMatchResult.NoMatch;
         if (enableFastPaths && m == 1 && n <= FzfAlgorithm.MaxV2Cells)
             return FuzzyMatchSingle(text, pattern[0], caseSensitive, scheme);
+        if (enableFastPaths && slab.TryReuse(text, pattern, caseSensitive, scheme, out var cached)
+            && System.Text.Ascii.IsValid(text))
+            return cached;
         if (!FindFuzzyScope(text, pattern, caseSensitive, out var minIdx, out var maxIdx))
             return FzfMatchResult.NoMatch;
 
@@ -196,7 +199,10 @@ internal static class FzfByteMatcher
         }
 
         var startIndex = FzfBacktrack.BacktrackStart(scores, consecutive, first, f0, width, m, maxScorePos);
-        return new FzfMatchResult(minIdx + startIndex, minIdx + maxScorePos + 1, maxScore);
+        var result = new FzfMatchResult(minIdx + startIndex, minIdx + maxScorePos + 1, maxScore);
+        if (enableFastPaths)
+            slab.Remember(text[..result.End], pattern, caseSensitive, scheme, result);
+        return result;
     }
 
     // Single-byte queries dominated a cold scan because the generic path found the first/last
@@ -213,7 +219,20 @@ internal static class FzfByteMatcher
         var bestPos = -1;
         if (!caseSensitive) pattern = FzfCharTables.ToLower(pattern);
         var previousClass = (byte)FzfAlgorithm.InitialClass(scheme);
-        for (var i = 0; i < text.Length; i++)
+        // A bonus depends only on the immediately preceding character. Skip the
+        // nonmatching prefix in one scan on long ASCII names.
+        var first = 0;
+        if (text.Length >= 16 && pattern < 128 && (uint)scheme <= (uint)FzfScoringScheme.History
+            && System.Text.Ascii.IsValid(text))
+        {
+            first = caseSensitive ? text.IndexOf(pattern)
+                : text.IndexOfAny(pattern, (byte)FzfCharTables.UpperOfAscii[pattern]);
+            if (first < 0)
+                return FzfMatchResult.NoMatch;
+            if (first > 0)
+                previousClass = FzfCharTables.GetClass(text[first - 1]);
+        }
+        for (var i = first; i < text.Length; i++)
         {
             var raw = text[i];
             var currentClass = FzfCharTables.GetClass(raw);

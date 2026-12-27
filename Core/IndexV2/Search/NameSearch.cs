@@ -79,27 +79,7 @@ internal static class NameSearch
         if (refined)
             RefineRanks(snapshot, delta, pattern, ranks, token);
 
-        var seen = new HashSet<int>();
-        var emitted = 0;
-        foreach (var rank in ranks)
-        {
-            token.ThrowIfCancellationRequested();
-            if (!seen.Add(rank.EntryIndex))
-                continue;
-            var result = ResultBuilder.ToResult(snapshot, delta, rank);
-            // RefineRanks already wrote the exact key Apply computes into rank.SortKey (and ToResult
-            // just copied it into result.RankSortKey above) for every row whose name it could resolve.
-            // The only rows it leaves untouched are ones whose name resolves to "" (RefineRanks's own
-            // `continue` guard, mirrored here on result.Name rather than re-resolving the name a second
-            // time) -- those, and every row from the matchAll/empty-pattern branch that never ran
-            // RefineRanks at all, still need Apply's computation (which itself still no-ops for an
-            // empty pattern, exactly as before this change).
-            if (!refined || result.Name.Length == 0)
-                SearchResultRelevance.Apply(result, pattern);
-            onResult(result);
-            if (++emitted >= limit)
-                break;
-        }
+        var emitted = ResultBuilder.Publish(snapshot, delta, ranks, limit, onResult, token, pattern, refined);
 
         // Fill remaining result capacity with ancestor-folder matches, using the same ranking key as name
         // matches. A single name hit must not suppress the path pass.
@@ -163,19 +143,24 @@ internal static class NameSearch
         // no benefit from the memo and should not pay to allocate one either.
         var ranksByName = _ranksByName ??= new Dictionary<string, MatchRank>(StringComparer.Ordinal);
         ranksByName.Clear();
+        var worker = SearchMatcher.RentWorker();
         try
         {
             for (var i = 0; i < ranks.Count; i++)
             {
                 token.ThrowIfCancellationRequested();
                 var rank = ranks[i];
-                var name = GetNameForEntry(snapshot, delta, rank.EntryIndex);
-                if (name.Length == 0)
+                var text = NameForRank(snapshot, delta, rank.EntryIndex, worker);
+                if (text.IsEmpty)
                     continue;
-                ref var match = ref CollectionsMarshal.GetValueRefOrAddDefault(ranksByName, name, out var known);
-                if (!known)
-                    match = FuzzyMatcher.ComputeMatchRank(name, pattern);
-                var rankMatch = match;
+                if (!HighlightMask.TrySingleLiteralRank(text, pattern, out var rankMatch))
+                {
+                    var name = text.ToString();
+                    ref var match = ref CollectionsMarshal.GetValueRefOrAddDefault(ranksByName, name, out var known);
+                    if (!known)
+                        match = FuzzyMatcher.ComputeMatchRank(name, pattern);
+                    rankMatch = match;
+                }
                 if (!rankMatch.IsMatch)
                 {
                     // Same fallback rank Apply gives an ancestor-completed row, so the bounded cut and the
@@ -193,13 +178,23 @@ internal static class NameSearch
             // search sitting in a thread static for as long as the process is idle, and a whole-drive query
             // sizes them to its own name count -- see SearchScratchPolicy.
         }
-        finally { SearchScratchPolicy.ClearAndTrim(ranksByName); }
+        finally
+        {
+            SearchMatcher.ReturnWorker(worker);
+            SearchScratchPolicy.ClearAndTrim(ranksByName);
+        }
     }
 
     // Mirrors ResultBuilder.ToResult's entryIndex->name resolution (base row, possibly overridden, vs
     // an Added delta record past Snapshot.Count).
-    private static string GetNameForEntry(Snapshot snapshot, DeltaOverlay delta, int entryIndex)
-        => entryIndex >= snapshot.Count ? delta.Added[entryIndex - snapshot.Count].Name : delta.NameOf(entryIndex);
+    internal static ReadOnlySpan<char> NameForRank(Snapshot snapshot, DeltaOverlay delta, int entryIndex, SearchMatcher.Worker worker)
+    {
+        if (entryIndex >= snapshot.Count)
+            return delta.Added[entryIndex - snapshot.Count].Name;
+        if (delta.BaseOverrides.TryGetValue(entryIndex, out var record))
+            return record.Name;
+        return worker.Decode(snapshot.UniqueNameUtf8((int)snapshot.NameIds[entryIndex]));
+    }
 
     private static string GetPathForEntry(Snapshot snapshot, DeltaOverlay delta, int entryIndex)
         => entryIndex >= snapshot.Count
@@ -270,7 +265,6 @@ internal static class NameSearch
         // Hoisted out of the per-row loops below. Snapshot.Flags builds a span over mapped memory on
         // every access and IsSuperseded is three hash lookups, both of which the fanout was paying for
         // every one of the tens of thousands of rows a broad query reaches.
-        var flags = snapshot.Flags;
         const ushort deletedFlag = (ushort)FileRecordFlags.Deleted;
         var mayBeSuperseded = !delta.HasNoBaseChanges;
         var categoryNeedsName = category is not (SearchCategoryFilter.All or SearchCategoryFilter.Folder);
@@ -283,6 +277,7 @@ internal static class NameSearch
         {
             if (matchAll)
             {
+                var flags = snapshot.Flags;
                 // Unique-first like the pattern path below: the empty-pattern sort key depends only on the
                 // name, so it's computed once per unique instead of materializing a string per row.
                 // Superseded rows are skipped in the fanout, so no override name can be needed here.
@@ -326,38 +321,50 @@ internal static class NameSearch
             }
             else
             {
-                var hits = SearchMatcher.RentHitList();
-                rentHits = hits;
-                SearchMatcher.MatchUniques(snapshot, pattern, hits, token, fileNamePatterns);
-                foreach (var m in hits)
+                void AddRanks(List<UniqueMatch> hits)
                 {
-                    token.ThrowIfCancellationRequested();
-                    var categoryAdmitsFile = categoryNeedsName &&
-                        SearchCategoryClassifier.Matches(category, snapshot.GetUniqueName(m.Uid), isDirectory: false);
-                    foreach (var row in snapshot.RowsForUid(m.Uid))
+                    var rowFlags = snapshot.Flags;
+                    foreach (var m in hits)
                     {
                         token.ThrowIfCancellationRequested();
-                        if ((flags[row] & deletedFlag) != 0 || (mayBeSuperseded && delta.IsSuperseded(row)))
-                            continue;
-                        if (membership != null && !RowMatchesFilter(snapshot, delta, row, ctx, membership))
-                            continue;
-                        var isDirectory = (flags[row] & (ushort)FileRecordFlags.Directory) != 0;
-                        if (!isDirectory && !m.AdmitsFile)
-                            continue;
-                        if (category != SearchCategoryFilter.All &&
-                            !(isDirectory ? categoryAdmitsDir : categoryAdmitsFile))
-                            continue;
-                        // The per-unique sort key applies verbatim to every row of that unique --
-                        // EntryIndex isn't packed into the key, so nothing is recomputed per row.
-                        topN.Add(new FzfRank(row, m.Score, m.SortKey));
+                        var categoryAdmitsFile = categoryNeedsName &&
+                            SearchCategoryClassifier.Matches(category, snapshot.GetUniqueName(m.Uid), isDirectory: false);
+                        foreach (var row in snapshot.RowsForUid(m.Uid))
+                        {
+                            token.ThrowIfCancellationRequested();
+                            if ((rowFlags[row] & deletedFlag) != 0 || (mayBeSuperseded && delta.IsSuperseded(row)))
+                                continue;
+                            if (membership != null && !RowMatchesFilter(snapshot, delta, row, ctx, membership))
+                                continue;
+                            var isDirectory = (rowFlags[row] & (ushort)FileRecordFlags.Directory) != 0;
+                            if (!isDirectory && !m.AdmitsFile)
+                                continue;
+                            if (category != SearchCategoryFilter.All &&
+                                !(isDirectory ? categoryAdmitsDir : categoryAdmitsFile))
+                                continue;
+                            // The per-unique sort key applies verbatim to every row of that unique --
+                            // EntryIndex isn't packed into the key, so nothing is recomputed per row.
+                            topN.Add(new FzfRank(row, m.Score, m.SortKey));
+                        }
                     }
                 }
-            }
 
-            if (rentHits != null && (pattern.OrGroups != null || pattern.TermSets.Length is < 2 or > PathTermFallback.MaxTerms))
-            {
-                SearchMatcher.ReturnHitList(rentHits);
-                rentHits = null;
+                // Only per-term fallback needs the merged set. Keep filters that can run
+                // user code on the caller thread, outside Parallel.For's exception wrapping.
+                var needsHits = pattern.OrGroups == null && pattern.TermSets.Length is >= 2 and <= PathTermFallback.MaxTerms;
+                if (needsHits || membership != null || categoryNeedsName || SearchContext.FileTypeFilter != null)
+                {
+                    rentHits = SearchMatcher.RentHitList();
+                    SearchMatcher.MatchUniques(snapshot, pattern, rentHits, token, fileNamePatterns);
+                    AddRanks(rentHits);
+                    if (!needsHits)
+                    {
+                        SearchMatcher.ReturnHitList(rentHits);
+                        rentHits = null;
+                    }
+                }
+                else
+                    SearchMatcher.MatchChunks(snapshot, pattern, AddRanks, token, fileNamePatterns);
             }
             MatchDeltaRows(snapshot, delta, pattern, matchAll, ctx, topN, fileNamePatterns, category, token);
             return rentHits;

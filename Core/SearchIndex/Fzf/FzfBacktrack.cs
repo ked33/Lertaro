@@ -4,17 +4,17 @@ namespace Lertaro.Core.SearchIndex.Fzf;
 // does not depend on the text representation.
 internal static class FzfBacktrack
 {
-    internal static int BacktrackStart(short[] scores, short[] consecutive, int[] first, int f0, int width, int patternLength, int maxScorePos)
+    internal static int BacktrackStart(short[] scores, short[] consecutive, int[] first, int f0, int stride, int patternLength, int maxScorePos)
     {
         var i = patternLength - 1;
         var j = maxScorePos;
         var preferMatch = true;
         while (i >= 0 && j >= first[i])
         {
-            var row = i * width;
+            var row = i * stride;
             var rel = j - f0;
             var score = scores[row + rel];
-            var diagonal = i > 0 && rel > 0 ? scores[row - width + rel - 1] : (short)0;
+            var diagonal = i > 0 && rel > 0 ? scores[row - stride + rel - 1] : (short)0;
             var left = rel > 0 ? scores[row + rel - 1] : (short)0;
 
             if (score > diagonal && (score > left || score == left && preferMatch))
@@ -31,8 +31,8 @@ internal static class FzfBacktrack
             // on which candidate happened to be matched previously on the same worker. An unwritten
             // cell semantically means "no match possible here," i.e. consecutive == 0.
             preferMatch = consecutive[row + rel] > 1 ||
-                          (i < patternLength - 1 && rel + 1 < width && rel + 1 >= first[i + 1] - f0 - 1
-                           && consecutive[row + width + rel + 1] > 0);
+                          (i < patternLength - 1 && j < first[patternLength - 1] && rel + 1 >= first[i + 1] - f0 - 1
+                           && consecutive[row + stride + rel + 1] > 0);
             j--;
         }
 

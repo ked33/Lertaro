@@ -214,17 +214,7 @@ internal static class PathTermFallback
             ScratchPool.Add(scratch);
         }
 
-        var emitted = 0;
-        var seen = new HashSet<int>();
-        foreach (var rank in topN.Finish(keep))
-        {
-            token.ThrowIfCancellationRequested();
-            if (!seen.Add(rank.EntryIndex))
-                continue;
-            onResult(ResultBuilder.ToResult(snapshot, delta, rank));
-            if (++emitted >= limit)
-                break;
-        }
+        ResultBuilder.Publish(snapshot, delta, topN.Finish(keep), limit, onResult, token);
     }
 
     private static void SearchAndFirstBranches(Snapshot snapshot, DeltaOverlay delta, FzfPattern pattern, int limit,

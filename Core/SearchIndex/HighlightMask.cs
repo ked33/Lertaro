@@ -66,6 +66,49 @@ internal static class HighlightMask
         return highlights;
     }
 
+    // A single positive term with literal hits always wins before fuzzy or alias
+    // matching. Merge touching and overlapping hits into the same runs as the mask.
+    internal static bool TrySingleLiteralRank(ReadOnlySpan<char> text, FzfPattern pattern, out MatchRank rank)
+    {
+        rank = default;
+        if (pattern.OrGroups != null || pattern.TermSets is not [{ Terms: [{ Inverse: false } term] }]
+            || term.Text.Length == 0 || (!System.Text.Ascii.IsValid(text) && SearchTextNormalizer.NeedsNormalization(text)))
+            return false;
+
+        var comparison = term.CaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        var first = text.IndexOf(term.Text, comparison);
+        if (first < 0)
+            return false;
+
+        var run = first;
+        var end = first + term.Text.Length;
+        var shape = MatchShape.Classify(text, first, end);
+        var covered = 0;
+        long squares = 0;
+        var start = first + 1;
+        while (start < text.Length)
+        {
+            var offset = text[start..].IndexOf(term.Text, comparison);
+            if (offset < 0)
+                break;
+            start += offset;
+            if (start > end)
+            {
+                covered += end - run;
+                squares += (long)(end - run) * (end - run);
+                run = start;
+            }
+            end = start + term.Text.Length;
+            shape = Math.Min(shape, MatchShape.Classify(text, start, end));
+            start++;
+        }
+        covered += end - run;
+        squares += (long)(end - run) * (end - run);
+        rank = new MatchRank(MatchRank.TierName, first, (double)covered / text.Length,
+            (double)squares / ((long)covered * covered), shape);
+        return true;
+    }
+
     // Ranking-facing: same computation, but works directly off a char span -- the (common) literal and
     // direct-fuzzy tiers never materialize a string at all; a string is only built if some term needs
     // the alias-provider tier, which requires the AliasProviderRegistry/IAliasProvider string APIs.
