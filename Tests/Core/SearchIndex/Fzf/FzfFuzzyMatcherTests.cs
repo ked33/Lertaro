@@ -44,6 +44,60 @@ public sealed class FzfFuzzyMatcherTests
     }
 
     [TestMethod]
+    public void FuzzyMatchV2_MixedCallsRetainTheSameTieBreaksAndCutoffAsTheFullMatrix()
+    {
+        var expectedSlab = new FzfSlab();
+        var actualSlab = new FzfSlab();
+        var referenceBytes = new FzfByteBuffers();
+        var actualBytes = new FzfByteBuffers();
+        var random = new Random(93014);
+        for (var i = 0; i < 7000; i++)
+        {
+            var alphabet = i % 3 == 0 ? "aaAA报告Σσ K123ḿ" : "Aaab_ b.z-0";
+            var text = new string(random.GetItems(alphabet.AsSpan(), random.Next(3, 105)));
+            var query = i % 4 == 0 ? text.Substring(1, random.Next(2, text.Length))
+                : new string(text.Where(_ => random.Next(3) == 0).ToArray());
+            var scheme = (FzfScoringScheme)random.Next(3);
+            var sensitive = random.Next(2) == 0;
+            var expected = FzfFuzzyMatcher.FuzzyMatchV2(text, query, sensitive, scheme, expectedSlab, false);
+            Assert.AreEqual(expected, FzfFuzzyMatcher.FuzzyMatchV2(text, query, sensitive, scheme, actualSlab));
+            if (!System.Text.Ascii.IsValid(text))
+                continue;
+            var bytes = System.Text.Encoding.ASCII.GetBytes(text);
+            var term = System.Text.Encoding.ASCII.GetBytes(query);
+            var byteResult = FzfByteMatcher.FuzzyMatchV2(bytes, term, sensitive, scheme, expectedSlab, referenceBytes, false);
+            Assert.AreEqual(byteResult, FzfByteMatcher.FuzzyMatchV2(bytes, term, sensitive, scheme, actualSlab, actualBytes));
+        }
+    }
+
+    [TestMethod]
+    public void FuzzyMatchV2_SharedPrefixRequiresIdenticalTermCaseSchemeAndV2Budget()
+    {
+        var slab = new FzfSlab();
+        var buffers = new FzfByteBuffers();
+        var term = "report"u8.ToArray();
+        foreach (var scheme in Enum.GetValues<FzfScoringScheme>())
+        foreach (var sensitive in new[] { false, true })
+        foreach (var text in new[] { "Project-Report-1", "Project-Report-2.txt", "Project-Report-3.report", "Project-reports" })
+        {
+            foreach (var first in new[] { (byte)'r', (byte)'R' })
+            {
+                term[0] = first;
+                var expected = FzfFuzzyMatcher.FuzzyMatchV2(text, System.Text.Encoding.ASCII.GetString(term), sensitive, scheme, enableFastPaths: false);
+                Assert.AreEqual(expected, FzfByteMatcher.FuzzyMatchV2(System.Text.Encoding.ASCII.GetBytes(text), term,
+                    sensitive, scheme, slab, buffers));
+            }
+        }
+        var query = new string('a', 400);
+        foreach (var length in new[] { 400, 625, 626, 1200, 400 })
+        {
+            var text = new string('a', length);
+            var expected = FzfFuzzyMatcher.FuzzyMatchV2(text, query, false, FzfScoringScheme.Default, enableFastPaths: false);
+            Assert.AreEqual(expected, FzfFuzzyMatcher.FuzzyMatchV2(text, query, false, FzfScoringScheme.Default, slab));
+        }
+    }
+
+    [TestMethod]
     public void FuzzyMatchV2_EmptyPattern_MatchesAtStartWithZeroScore()
     {
         var result = FzfFuzzyMatcher.FuzzyMatchV2("anything.txt", "", caseSensitive: false, FzfScoringScheme.Default);

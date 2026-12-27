@@ -37,6 +37,9 @@ internal static class FzfByteMatcher
             return FzfMatchResult.NoMatch;
         if (enableFastPaths && m == 1 && n <= FzfAlgorithm.MaxV2Cells)
             return FuzzyMatchSingle(text, pattern[0], caseSensitive, scheme);
+        if (enableFastPaths && buffers is not null
+            && slab.TryReuse<byte>(text, pattern, caseSensitive, scheme, out var cached) && System.Text.Ascii.IsValid(text))
+            return cached;
         if (!FindFuzzyScope(text, pattern, caseSensitive, out var minIdx, out var maxIdx))
             return FzfMatchResult.NoMatch;
 
@@ -101,19 +104,13 @@ internal static class FzfByteMatcher
 
         var f0 = first[0];
         var width = lastIdx - f0 + 1;
-        if (enableFastPaths && width == m)
-            return FzfScoring.Contiguous(minIdx + f0, bonus.AsSpan(f0, m));
-
-        // Row i needs i preceding and m-1-i following characters. Its live band shifts right
-        // one column per row, leaving a zero sentinel before it for the left neighbor.
-        var stride = enableFastPaths ? width - m + 1 : width;
-        var matrixLength = (m - 1) * stride + width;
+        var matrixLength = m * width;
         var scores = slab.Scores(matrixLength);
         var consecutive = slab.Consecutive(matrixLength);
 
         var inGap = false;
         short previous = 0;
-        for (var col = f0; col < f0 + stride; col++)
+        for (var col = f0; col <= lastIdx; col++)
         {
             var rel = col - f0;
             if (chars[col] == firstPatternChar)
@@ -140,8 +137,8 @@ internal static class FzfByteMatcher
         {
             // Text is already folded. Fold this pattern character once per row, not per DP cell.
             var patternChar = caseSensitive ? pattern[pidx] : FzfCharTables.ToLower(pattern[pidx]);
-            var row = pidx * stride;
-            var previousRow = row - stride;
+            var row = pidx * width;
+            var previousRow = row - width;
             inGap = false;
             var start = first[pidx];
             var startRel = start - f0;
@@ -150,8 +147,7 @@ internal static class FzfByteMatcher
                 scores[row + startRel - 1] = 0;
                 consecutive[row + startRel - 1] = 0;
             }
-            var end = Math.Min(lastIdx, f0 + stride - 1 + pidx);
-            for (var col = start; col <= end; col++)
+            for (var col = start; col <= lastIdx; col++)
             {
                 var rel = col - f0;
                 var s2 = rel > 0
@@ -202,8 +198,11 @@ internal static class FzfByteMatcher
             }
         }
 
-        var startIndex = FzfBacktrack.BacktrackStart(scores, consecutive, first, f0, stride, m, maxScorePos);
-        return new FzfMatchResult(minIdx + startIndex, minIdx + maxScorePos + 1, maxScore);
+        var startIndex = FzfBacktrack.BacktrackStart(scores, consecutive, first, f0, width, m, maxScorePos);
+        var result = new FzfMatchResult(minIdx + startIndex, minIdx + maxScorePos + 1, maxScore);
+        if (enableFastPaths)
+            slab.Remember<byte>(text[..result.End], pattern, caseSensitive, scheme, result);
+        return result;
     }
 
     // Single-byte queries dominated a cold scan because the generic path found the first/last

@@ -210,18 +210,16 @@ if (args[0] == "compare")
         var exactCase = fuzz.Next(2) == 0;
         var m = FzfFuzzyMatcher.FuzzyMatchV2(value, term, exactCase, mode, scratch);
         var expected = FzfFuzzyMatcher.FuzzyMatchV2(value, term, exactCase, mode, enableFastPaths: false);
-        if (m != expected)
-        {
-            var fresh = FzfFuzzyMatcher.FuzzyMatchV2(value, term, exactCase, mode);
-            if (mismatches++ < 5) Console.WriteLine($"Mismatch char j={j} {value} / {term} {mode} {exactCase}, {m}, full {expected} fresh {fresh}");
-        }
+        var fresh = FzfFuzzyMatcher.FuzzyMatchV2(value, term, exactCase, mode);
+        if (fresh != expected) throw new Exception($"Isolated matrix mismatch at {j}: {fresh} vs {expected}");
+        if (m != expected) mismatches++;
         output.Write(m.Score);
         output.Write(m.Start);
         output.Write(m.End);
         if (Ascii.IsValid(value))
         {
             var b = FzfByteMatcher.FuzzyMatchV2(Encoding.ASCII.GetBytes(value), Encoding.ASCII.GetBytes(term), exactCase, mode, scratch, bytesScratch);
-            if (b != expected && mismatches++ < 5) Console.WriteLine($"Mismatch byte j={j} {value} / {term} {mode} {exactCase}, {b}, full {expected}");
+            if (b != expected) mismatches++;
             output.Write(b.Score);
             output.Write(b.Start);
             output.Write(b.End);

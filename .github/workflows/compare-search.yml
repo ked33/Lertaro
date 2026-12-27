@@ -68,7 +68,7 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $core = @('Core/IndexV2/Search/NameSearch.cs','Core/IndexV2/Search/PathMode/PathGate.cs','Core/IndexV2/Search/PathMode/PathSearch.cs','Core/IndexV2/Search/PathMode/PathSearchFuzzy.cs','Core/IndexV2/Search/PathTermFallback.cs','Core/IndexV2/Search/ResultBuilder.cs','Core/IndexV2/Search/SearchMatcher.cs','Core/SearchIndex/Fzf/FzfBacktrack.cs','Core/SearchIndex/Fzf/FzfByteMatcher.cs','Core/SearchIndex/Fzf/FzfFuzzyMatcher.cs','Core/SearchIndex/Fzf/FzfScoring.cs','Core/SearchIndex/HighlightMask.cs','Core/Services/Plugin/DirectoryIndex/FilterPatternHelper.cs')
+          $core = @('Core/IndexV2/Search/NameSearch.cs','Core/IndexV2/Search/PathMode/PathGate.cs','Core/IndexV2/Search/PathMode/PathSearch.cs','Core/IndexV2/Search/PathMode/PathSearchFuzzy.cs','Core/IndexV2/Search/PathTermFallback.cs','Core/IndexV2/Search/ResultBuilder.cs','Core/IndexV2/Search/SearchMatcher.cs','Core/SearchIndex/Fzf/FzfBacktrack.cs','Core/SearchIndex/Fzf/FzfByteMatcher.cs','Core/SearchIndex/Fzf/FzfFuzzyMatcher.cs','Core/SearchIndex/Fzf/FzfScoring.cs','Core/SearchIndex/Fzf/FzfSlab.cs','Core/SearchIndex/HighlightMask.cs','Core/Services/Plugin/DirectoryIndex/FilterPatternHelper.cs')
           $tests = @('Tests/Core/IndexV2/Search/NameSearchTests.cs','Tests/Core/IndexV2/Search/PathMode/PathSearchFuzzyTests.cs','Tests/Core/SearchIndex/Fzf/FzfFuzzyMatcherTests.cs','Tests/Core/Services/Plugin/DirectoryIndex/FilterPatternHelperTests.cs')
           dotnet format style Core/Core.csproj --no-restore --severity warn --include @core
           dotnet format style Tests/Core/Core.csproj --no-restore --severity warn --include @tests
