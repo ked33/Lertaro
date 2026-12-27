@@ -59,7 +59,7 @@ jobs:
           dotnet "new/$runner" costs
           dotnet "old/$runner" long old
           dotnet "new/$runner" long new
-          foreach ($scenario in 'repo','broad','filtered','delta','path','full') {
+          foreach ($scenario in 'prefix16','prefix64','prefix192','suffix') {
             foreach ($version in 'old','new','new','old','old','new') {
               $raw = dotnet "$version/$runner" $scenario $version
               $raw | Tee-Object -FilePath results.jsonl -Append

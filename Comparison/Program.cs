@@ -27,6 +27,8 @@ static FileRecordStore NewStore()
     return store;
 }
 
+const int seriesCount = 12000;
+var seriesName = string.Concat(Enumerable.Repeat("production-data-archive-2026-weekly-observations-", 5));
 if (args[0] == "prepare")
 {
     var repo = NewStore();
@@ -44,6 +46,11 @@ if (args[0] == "prepare")
         if (i + 1 == deltaSize) SnapshotWriter.Write(store, "delta.idx");
     }
     SnapshotWriter.Write(store, "broad.idx");
+    var series = NewStore();
+    for (var i = 0; i < seriesCount; i++)
+        series.Records.Add(new FileRecord((ulong)i + firstFile, (ulong)(i % directoryCount + 2),
+            $"{seriesName[..192]}-{i:D6}-report.txt", FileRecordFlags.None, i, 10, 20, 30));
+    SnapshotWriter.Write(series, "series.idx");
     Console.WriteLine($"Corpus: repo={repo.Records.Count - firstFile + 1}, broad={size}, deltas={2 * deltaSize}");
     return;
 }
@@ -227,6 +234,25 @@ if (args[0] == "compare")
     }
     Console.WriteLine($"Mismatches to full independent matrix {mismatches}");
     Console.WriteLine("100000 random V2 cases included");
+    var prefixRandom = new Random(84233);
+    for (var i = 0; i < 20000; i++)
+    {
+        var head = new string(prefixRandom.GetItems("abcABC-.123".AsSpan(), prefixRandom.Next(4, 86)));
+        var term = new string(head.Where((_, k) => k % 3 == 0).ToArray());
+        var mode = (FzfScoringScheme)prefixRandom.Next(3);
+        var sensitive = i % 2 == 0;
+        foreach (var suffix in new[] { "", "a", "b", term, "bb-" + term, i.ToString() })
+        {
+            var value = head + suffix;
+            var result = i % 3 == 1
+                ? FzfFuzzyMatcher.FuzzyMatchV2(value, term, sensitive, mode, scratch)
+                : FzfByteMatcher.FuzzyMatchV2(Encoding.ASCII.GetBytes(value), Encoding.ASCII.GetBytes(term), sensitive, mode, scratch, bytesScratch);
+            output.Write(result.Score);
+            output.Write(result.Start);
+            output.Write(result.End);
+        }
+    }
+    Console.WriteLine("120000 common prefix results included");
     output.Flush();
     var bytes = data.GetBuffer().AsSpan(0, (int)data.Length);
     if (args[1] == "old") File.WriteAllBytes("expected.bin", bytes);
@@ -316,6 +342,10 @@ if (args[0] == "idle")
 var scenario = args[0];
 (string corpus, string text, int max, string? wildcard) = scenario switch
 {
+    "prefix16" => ("series", seriesName[..16], 204, null),
+    "prefix64" => ("series", seriesName[..64], 204, null),
+    "prefix192" => ("series", seriesName[..192], 204, null),
+    "suffix" => ("series", "report", 204, null),
     "repo" => ("repo", "cs", 204, "*.cs"),
     "broad" => ("broad", "r", 204, null),
     "filtered" => ("broad", "report", 204, "*.txt"),
@@ -331,6 +361,17 @@ if (corpus == "delta")
         for (var i = 0; i < 2 * deltaSize; i++)
             delta.Upsert((ulong)i + firstFile, (ulong)(i % directoryCount + 2), $"Report-{i:D6}.txt", FileRecordFlags.None, i, 1, 2, 3);
     });
+if (corpus == "series")
+{
+    using var sink = new MemoryStream();
+    using var writer = new BinaryWriter(sink);
+    IndexV2Searcher.SearchStreaming(live, text, max, row => WriteRow(writer, row), CancellationToken.None);
+    writer.Flush();
+    var path = scenario + ".bin";
+    if (args[1] == "old") File.WriteAllBytes(path, sink.ToArray());
+    else if (!sink.ToArray().AsSpan().SequenceEqual(File.ReadAllBytes(path)))
+        throw new Exception($"Result mismatch on {scenario}");
+}
 long first = 0;
 var rows = 0;
 void Collect(SearchResult row)
