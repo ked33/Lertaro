@@ -6,6 +6,30 @@ namespace Lertaro.Core.Tests.IndexV2.Search;
 public sealed class NameSearchTests
 {
     [TestMethod]
+    public void SearchStreaming_DenseResultsPreserveSiblingPathsAtTheDepthLimit()
+    {
+        var entries = new List<FileRecord> { LiveIndexFixture.Root() };
+        for (ulong id = 2; id <= 514; id++)
+            entries.Add(new FileRecord(id, id - 1, $"d{id}", FileRecordFlags.Directory));
+        for (ulong i = 0; i < 1100; i++)
+            entries.Add(new FileRecord(515 + i, i % 2 == 0 ? 514UL : 510UL, $"target-{i}.txt", FileRecordFlags.None, (long)i));
+        using var fixture = LiveIndexFixture.Build("Z", entries);
+        var rows = new List<SearchResult>();
+        IndexV2Searcher.SearchStreaming(fixture.Index, "target", int.MaxValue, rows.Add, CancellationToken.None);
+
+        Assert.HasCount(1100, rows);
+        fixture.Index.Read<object?>((snapshot, delta) =>
+        {
+            foreach (var row in rows)
+            {
+                var index = snapshot.FirstRowForId((ulong)row.Metadata.Size + 515);
+                Assert.AreEqual(delta.GetFullPath(index), row.Path);
+            }
+            return null;
+        });
+    }
+
+    [TestMethod]
     public void SearchStreaming_MultipleChunksKeepRankKeysAndTiedRowsAcrossFilters()
     {
         var entries = new List<FileRecord> { LiveIndexFixture.Root() };

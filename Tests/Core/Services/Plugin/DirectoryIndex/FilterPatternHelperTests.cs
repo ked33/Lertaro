@@ -12,7 +12,8 @@ public sealed class FilterPatternHelperTests
         foreach (var name in new[] { "", "abc", "abc.", "X.TXT", ".TXT", "a.cs", "abc.tar.gz", "X.报告", "x.ς", "abc..", "a.X", "x.txt " })
         {
             var translated = System.IO.Enumeration.FileSystemName.TranslateWin32Expression(pattern);
-            var expected = System.IO.Enumeration.FileSystemName.MatchesWin32Expression(translated, name, ignoreCase: true);
+            // Match-all patterns bypass Win32 even for the empty source root.
+            var expected = pattern == "*.*" || System.IO.Enumeration.FileSystemName.MatchesWin32Expression(translated, name, ignoreCase: true);
             Assert.AreEqual(expected, FilterPatternHelper.Matches(name, [pattern]), $"{pattern} / {name}");
         }
     }

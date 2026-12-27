@@ -70,17 +70,7 @@ internal static class PathSearchFuzzy
         if (filePattern is { IsEmpty: false } || gate != null)
             RefineWithWeight(snapshot, delta, gate, filePattern, ranks, token);
 
-        var seen = new HashSet<int>();
-        var emitted = 0;
-        foreach (var rank in ranks)
-        {
-            token.ThrowIfCancellationRequested();
-            if (!seen.Add(rank.EntryIndex))
-                continue;
-            onResult(ResultBuilder.ToResult(snapshot, delta, rank));
-            if (++emitted >= limit)
-                break;
-        }
+        ResultBuilder.Publish(snapshot, delta, ranks, limit, onResult, token);
     }
 
     // Bounded refinement over the scanKeep-sized headroom set only -- filename weight (against

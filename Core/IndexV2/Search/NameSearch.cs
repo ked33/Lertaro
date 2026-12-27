@@ -79,27 +79,7 @@ internal static class NameSearch
         if (refined)
             RefineRanks(snapshot, delta, pattern, ranks, token);
 
-        var seen = new HashSet<int>();
-        var emitted = 0;
-        foreach (var rank in ranks)
-        {
-            token.ThrowIfCancellationRequested();
-            if (!seen.Add(rank.EntryIndex))
-                continue;
-            var result = ResultBuilder.ToResult(snapshot, delta, rank);
-            // RefineRanks already wrote the exact key Apply computes into rank.SortKey (and ToResult
-            // just copied it into result.RankSortKey above) for every row whose name it could resolve.
-            // The only rows it leaves untouched are ones whose name resolves to "" (RefineRanks's own
-            // `continue` guard, mirrored here on result.Name rather than re-resolving the name a second
-            // time) -- those, and every row from the matchAll/empty-pattern branch that never ran
-            // RefineRanks at all, still need Apply's computation (which itself still no-ops for an
-            // empty pattern, exactly as before this change).
-            if (!refined || result.Name.Length == 0)
-                SearchResultRelevance.Apply(result, pattern);
-            onResult(result);
-            if (++emitted >= limit)
-                break;
-        }
+        var emitted = ResultBuilder.Publish(snapshot, delta, ranks, limit, onResult, token, pattern, refined);
 
         // Fill remaining result capacity with ancestor-folder matches, using the same ranking key as name
         // matches. A single name hit must not suppress the path pass.

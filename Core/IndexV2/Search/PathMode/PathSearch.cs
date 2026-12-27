@@ -116,17 +116,7 @@ internal static class PathSearch
             matches.Add(FzfResultRank.ForDefaultScheme(child, name, new FzfPatternResult(0, 0, 0, 0, false)));
         }
 
-        var seen = new HashSet<int>();
-        var emitted = 0;
-        foreach (var rank in matches.Finish(keep))
-        {
-            token.ThrowIfCancellationRequested();
-            if (!seen.Add(rank.EntryIndex))
-                continue;
-            onResult(ResultBuilder.ToResult(snapshot, delta, rank));
-            if (++emitted >= limit)
-                break;
-        }
+        ResultBuilder.Publish(snapshot, delta, matches.Finish(keep), limit, onResult, token);
         return true;
     }
 }
