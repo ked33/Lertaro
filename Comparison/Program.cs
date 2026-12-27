@@ -196,6 +196,7 @@ if (args[0] == "compare")
             output.Write(rank.SortKey);
         }
     }
+    var mismatches = 0;
     var fuzz = new Random(93014);
     var scratch = new FzfSlab();
     var bytesScratch = new FzfByteBuffers();
@@ -208,17 +209,25 @@ if (args[0] == "compare")
         var mode = (FzfScoringScheme)fuzz.Next(3);
         var exactCase = fuzz.Next(2) == 0;
         var m = FzfFuzzyMatcher.FuzzyMatchV2(value, term, exactCase, mode, scratch);
+        var expected = FzfFuzzyMatcher.FuzzyMatchV2(value, term, exactCase, mode, enableFastPaths: false);
+        if (m != expected)
+        {
+            var fresh = FzfFuzzyMatcher.FuzzyMatchV2(value, term, exactCase, mode);
+            if (mismatches++ < 5) Console.WriteLine($"Mismatch char j={j} {value} / {term} {mode} {exactCase}, {m}, full {expected} fresh {fresh}");
+        }
         output.Write(m.Score);
         output.Write(m.Start);
         output.Write(m.End);
         if (Ascii.IsValid(value))
         {
             var b = FzfByteMatcher.FuzzyMatchV2(Encoding.ASCII.GetBytes(value), Encoding.ASCII.GetBytes(term), exactCase, mode, scratch, bytesScratch);
+            if (b != expected && mismatches++ < 5) Console.WriteLine($"Mismatch byte j={j} {value} / {term} {mode} {exactCase}, {b}, full {expected}");
             output.Write(b.Score);
             output.Write(b.Start);
             output.Write(b.End);
         }
     }
+    Console.WriteLine($"Mismatches to full independent matrix {mismatches}");
     Console.WriteLine("100000 random V2 cases included");
     output.Flush();
     var bytes = data.GetBuffer().AsSpan(0, (int)data.Length);
