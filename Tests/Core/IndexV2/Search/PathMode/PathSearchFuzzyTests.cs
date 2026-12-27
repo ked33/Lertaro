@@ -1,4 +1,5 @@
 using Lertaro.Core.IndexV2.Delta;
+using Lertaro.Core.IndexV2.Search;
 using Lertaro.Core.IndexV2.Search.PathMode;
 using Lertaro.Core.SearchIndex.Fzf;
 
