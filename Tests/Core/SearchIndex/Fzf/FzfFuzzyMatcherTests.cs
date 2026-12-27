@@ -83,6 +83,10 @@ public sealed class FzfFuzzyMatcherTests
             foreach (var first in new[] { (byte)'r', (byte)'R' })
             {
                 term[0] = first;
+                var repeated = System.Text.Encoding.ASCII.GetBytes(text + "-more");
+                var reference = FzfFuzzyMatcher.FuzzyMatchV2(text + "-more", System.Text.Encoding.ASCII.GetString(term),
+                    sensitive, scheme, enableFastPaths: false);
+                Assert.AreEqual(reference, FzfByteMatcher.FuzzyMatchV2(repeated, term, sensitive, scheme, slab, buffers));
                 var expected = FzfFuzzyMatcher.FuzzyMatchV2(text, System.Text.Encoding.ASCII.GetString(term), sensitive, scheme, enableFastPaths: false);
                 Assert.AreEqual(expected, FzfByteMatcher.FuzzyMatchV2(System.Text.Encoding.ASCII.GetBytes(text), term,
                     sensitive, scheme, slab, buffers));
@@ -94,6 +98,22 @@ public sealed class FzfFuzzyMatcherTests
             var text = new string('a', length);
             var expected = FzfFuzzyMatcher.FuzzyMatchV2(text, query, false, FzfScoringScheme.Default, enableFastPaths: false);
             Assert.AreEqual(expected, FzfFuzzyMatcher.FuzzyMatchV2(text, query, false, FzfScoringScheme.Default, slab));
+        }
+    }
+
+    [TestMethod]
+    public void FuzzyMatchV2_AsciiSingleCharacterPreservesFirstBoundaryAndCase()
+    {
+        var slab = new FzfSlab();
+        var buffers = new FzfByteBuffers();
+        foreach (var scheme in Enum.GetValues<FzfScoringScheme>())
+        foreach (var sensitive in new[] { true, false })
+        foreach (var text in new[] { "aR-Report r", "rR", "1.2 3x", "csharp", "Project-Report", new string('a', 300) + "R" })
+        foreach (var query in new[] { "R", "r", "2", "-", "a", " " })
+        {
+            var expected = FzfFuzzyMatcher.FuzzyMatchV2(text, query, sensitive, scheme, enableFastPaths: false);
+            Assert.AreEqual(expected, FzfByteMatcher.FuzzyMatchV2(System.Text.Encoding.ASCII.GetBytes(text),
+                System.Text.Encoding.ASCII.GetBytes(query), sensitive, scheme, slab, buffers));
         }
     }
 

@@ -35,7 +35,7 @@ internal sealed class PathGate
     // bare-root parent (parent path == SourceRoot, whose trailing separator swallows the child's own).
     private readonly ConcurrentDictionary<int, (int Score, byte Depth)> _memo = new();
     private readonly PathGateWeighting _weighting;
-    private Dictionary<int, (int Score, double Weight)>? _literalParents;
+    private Dictionary<int, (string Segment, double Weight)>? _literalParents;
 
     public PathGate(Snapshot snapshot, DeltaOverlay delta, string dirQuery)
     {
@@ -116,8 +116,10 @@ internal sealed class PathGate
     internal (int Score, bool TrailingSlash) VerifyDeltaParent(DeltaOverlay.DeltaRecord record, SearchMatcher.Worker worker)
     {
         var row = record.ParentBaseRow;
-        if (_literalParents != null && _literalParents.TryGetValue(row, out var cached))
-            return (cached.Score, false);
+        // Still run the matcher on a cached segment to preserve the worker's matrix history.
+        if (_literalParents != null && _literalParents.TryGetValue(row, out var cached)
+            && _segmentPatterns[0].TryMatch(cached.Segment, out var hit, FzfScoringScheme.Default, worker.Slab))
+            return (hit.Score, false);
 
         var path = _delta.GetParentPath(record);
         if (row >= 0 && !_delta.IsVisiblyDeleted(row) && _segmentPatterns.Length == 1)
@@ -129,8 +131,8 @@ internal sealed class PathGate
             {
                 // ponytail: cap distinct parents per query. Beyond the cap, compute on demand.
                 _literalParents ??= new();
-                if (_literalParents.Count < 1024)
-                    _literalParents[row] = (match.Score, rank.Weight);
+                if (_literalParents.Count < 1024 && leaf.Length <= 256)
+                    _literalParents[row] = (leaf.ToString(), rank.Weight);
                 return (match.Score, false);
             }
         }
@@ -139,6 +141,7 @@ internal sealed class PathGate
 
     internal double DeltaParentWeight(DeltaOverlay.DeltaRecord record, SearchMatcher.Worker worker)
         => _literalParents != null && _literalParents.TryGetValue(record.ParentBaseRow, out var hit)
+            && _segmentPatterns[0].TryMatch(hit.Segment, out _, FzfScoringScheme.Default, worker.Slab)
             ? hit.Weight : ComputeWeightForPath(_delta.GetParentPath(record), worker);
 
     // String-segment verification for delta rows' parent paths (and delta-touched ancestor chains):

@@ -261,6 +261,58 @@ if (args[0] == "long")
     return;
 }
 
+if (args[0] == "costs")
+{
+    using var sample = new LiveIndex(Snapshot.Open("broad.idx"));
+    using var process = Process.GetCurrentProcess();
+    Console.WriteLine($"opened={process.WorkingSet64} peak={process.PeakWorkingSet64}");
+    var ordered = new List<FzfRank>(size);
+    IndexV2Searcher.SearchStreaming(sample, "report", int.MaxValue,
+        row => ordered.Add(new FzfRank(checked((int)row.Metadata.Size + firstFile - 1), 0, row.RankSortKey)), CancellationToken.None);
+    if (ordered.Count != size) throw new Exception("missing rows");
+    var template = sample.Read((snapshot, delta) =>
+    {
+        var bySize = new Dictionary<long,int>();
+        for (int r = 0; r < snapshot.Count; r++)
+            if (!snapshot.IsDirectory(r)) bySize.Add(delta.MetadataOf(r).Item1, r);
+        for (int i = 0; i < ordered.Count; i++)
+            ordered[i] = new FzfRank(bySize[ordered[i].EntryIndex - firstFile + 1], 0, ordered[i].SortKey);
+        return ordered.Select(rank => ResultBuilder.ToResult(snapshot, delta, rank)).ToArray();
+    });
+    int received = 0;
+    SearchResult? retained = null;
+    Action<SearchResult> sink = row => { received++; retained = row; };
+    sample.Read<int>((snapshot, delta) =>
+    {
+        foreach (var mode in new[]{ "build", "clone" })
+        {
+            for (var pass = -2; pass < 7; pass++)
+            {
+                received = 0;
+                var mem = GC.GetTotalAllocatedBytes(true);
+                var tick = Stopwatch.GetTimestamp();
+                if (mode == "build")
+                    foreach (var rank in ordered) sink(ResultBuilder.ToResult(snapshot, delta, rank));
+                else
+                    foreach (var row in template) sink(QueryPageCache.Clone(row));
+                var ms = Stopwatch.GetElapsedTime(tick).TotalMilliseconds;
+                if (received != size || retained!.Name != template[^1].Name) throw new Exception("sink mismatch");
+                if (pass >= 0) Console.WriteLine($"cost {mode} {ms:F4} {GC.GetTotalAllocatedBytes(true)-mem}");
+            }
+        }
+        return 0;
+    });
+    return;
+}
+
+if (args[0] == "idle")
+{
+    using var sample = new LiveIndex(Snapshot.Open("repo.idx"));
+    using var process = Process.GetCurrentProcess();
+    Console.WriteLine($"small index opened={process.WorkingSet64} peak={process.PeakWorkingSet64}");
+    return;
+}
+
 var scenario = args[0];
 (string corpus, string text, int max, string? wildcard) = scenario switch
 {

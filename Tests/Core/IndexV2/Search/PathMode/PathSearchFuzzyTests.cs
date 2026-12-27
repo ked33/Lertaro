@@ -13,6 +13,25 @@ namespace Lertaro.Core.Tests.IndexV2.Search.PathMode;
 public sealed class PathSearchFuzzyTests
 {
     [TestMethod]
+    public void SearchStreaming_PathChunksKeepTiedFilesAndDirectoryOnlyHits()
+    {
+        var entries = new List<FileRecord> { LiveIndexFixture.Root(), new(2, 1, "docs", FileRecordFlags.Directory) };
+        for (var i = 0; i < 17000; i++)
+            entries.Add(new FileRecord((ulong)i + 3, 2, $"report{i:D5}.txt", FileRecordFlags.None, i));
+        entries.Add(new FileRecord(17003, 2, "report.zip", FileRecordFlags.Directory));
+        entries.Add(new FileRecord(17004, 2, "report.zip", FileRecordFlags.None));
+
+        using var fixture = LiveIndexFixture.Build("Z", entries);
+        var rows = new List<SearchResult>();
+        IndexV2Searcher.SearchStreaming(fixture.Index, @"docs\report", int.MaxValue, rows.Add,
+            CancellationToken.None, fileNameFilter: "*.txt");
+        Assert.HasCount(17001, rows);
+        Assert.AreEqual("report.zip", rows.Single(row => row.IsDir).Name);
+        CollectionAssert.AreEqual(Enumerable.Range(0, 17000).Select(i => (long)i).ToArray(),
+            rows.Where(row => !row.IsDir).Select(row => row.Metadata.Size).ToArray());
+    }
+
+    [TestMethod]
     public void SearchStreaming_SiblingOverridesFollowTheCurrentParentAcrossQueries()
     {
         using var fixture = LiveIndexFixture.Build("Z",
@@ -82,7 +101,7 @@ public sealed class PathSearchFuzzyTests
         for (var i = 0; i < 25; i++)
         {
             var rows = new List<SearchResult>();
-            Core.IndexV2.Search.IndexV2Searcher.SearchStreaming(fixture.Index, @"docs\report", 10,
+            IndexV2Searcher.SearchStreaming(fixture.Index, @"docs\report", 10,
                 rows.Add, CancellationToken.None, fileNameFilter: "*.txt");
             var paths = rows.Select(r => r.Path).ToArray();
             expected ??= paths;

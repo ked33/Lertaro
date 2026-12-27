@@ -22,7 +22,7 @@ internal static class FzfFuzzyMatcher
         if (enableFastPaths && m == 1 && n <= FzfAlgorithm.MaxV2Cells
             && (caseSensitive || System.Text.Ascii.IsValid(text)))
             return FuzzyMatchSingle(text, pattern[0], caseSensitive, scheme);
-        if (enableFastPaths && slab != null && slab.TryReuse<char>(text, pattern, caseSensitive, scheme, out var cached))
+        if (enableFastPaths && slab != null && slab.TryReuse(text, pattern, caseSensitive, scheme, out var cached))
             return cached;
         if (!FzfScoring.FindFuzzyScope(text, pattern, caseSensitive, out var minIdx, out var maxIdx))
             return FzfMatchResult.NoMatch;
@@ -206,7 +206,7 @@ internal static class FzfFuzzyMatcher
         if (enableFastPaths)
             // Keep the entire scope for Unicode: case mapping during scope discovery
             // and during scoring may find different occurrences.
-            slab?.Remember<char>(text[..maxIdx], pattern, caseSensitive, scheme, result);
+            slab?.Remember(text[..maxIdx], pattern, caseSensitive, scheme, result);
         return result;
     }
 

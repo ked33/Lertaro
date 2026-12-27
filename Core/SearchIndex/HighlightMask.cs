@@ -66,8 +66,8 @@ internal static class HighlightMask
         return highlights;
     }
 
-    // A single literal occurrence yields exactly one run and never calls alias providers.
-    // Repeated (including overlapping) occurrences and normalized names need the general mask.
+    // A single positive term with literal hits always wins before fuzzy or alias
+    // matching. Merge touching and overlapping hits into the same runs as the mask.
     internal static bool TrySingleLiteralRank(ReadOnlySpan<char> text, FzfPattern pattern, out MatchRank rank)
     {
         rank = default;
@@ -76,12 +76,36 @@ internal static class HighlightMask
             return false;
 
         var comparison = term.CaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-        var start = text.IndexOf(term.Text, comparison);
-        if (start < 0 || text[(start + 1)..].Contains(term.Text, comparison))
+        var first = text.IndexOf(term.Text, comparison);
+        if (first < 0)
             return false;
 
-        rank = new MatchRank(MatchRank.TierName, start, (double)term.Text.Length / text.Length,
-            Shape: MatchShape.Classify(text, start, start + term.Text.Length));
+        var run = first;
+        var end = first + term.Text.Length;
+        var shape = MatchShape.Classify(text, first, end);
+        var covered = 0;
+        long squares = 0;
+        var start = first + 1;
+        while (start < text.Length)
+        {
+            var offset = text[start..].IndexOf(term.Text, comparison);
+            if (offset < 0)
+                break;
+            start += offset;
+            if (start > end)
+            {
+                covered += end - run;
+                squares += (long)(end - run) * (end - run);
+                run = start;
+            }
+            end = start + term.Text.Length;
+            shape = Math.Min(shape, MatchShape.Classify(text, start, end));
+            start++;
+        }
+        covered += end - run;
+        squares += (long)(end - run) * (end - run);
+        rank = new MatchRank(MatchRank.TierName, first, (double)covered / text.Length,
+            (double)squares / ((long)covered * covered), shape);
         return true;
     }
 

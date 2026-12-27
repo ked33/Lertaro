@@ -172,7 +172,7 @@ internal static class PathSearchFuzzy
         return gate;
     }
 
-    private static void FanoutRange(Snapshot snapshot, DeltaOverlay delta, List<PathUniqueMatch> matches, int from, int to,
+    private static void FanoutRange(Snapshot snapshot, DeltaOverlay delta, List<UniqueMatch> matches, int from, int to,
         PathGate gate, SearchMatcher.Worker worker, FzfTopN topN, CancellationToken token, NameSearch.DirectoryContext directoryContext, Dictionary<int, bool>? membership,
         SearchCategoryFilter category)
     {
@@ -183,7 +183,7 @@ internal static class PathSearchFuzzy
         {
             token.ThrowIfCancellationRequested();
             var m = matches[i];
-            var nameLenPoint = Math.Min(m.NameLen, 255) & 0xFF;
+            var nameLenPoint = Math.Min((int)(m.SortKey >> 32), 255);
             // Phase A already classified this name. Reuse its verdict for every row and avoid decoding
             // and applying the wildcard a second time during fanout.
             var admitsFile = m.AdmitsFile;
@@ -208,7 +208,7 @@ internal static class PathSearchFuzzy
                 var totalScore = m.Score + dirScore;
                 var point2 = (ushort)(ushort.MaxValue - (uint)Math.Clamp(totalScore, 0, ushort.MaxValue));
                 var point3 = (ushort)((Math.Min((int)depth, 255) << 8) | nameLenPoint);
-                var sortKey = m.RankLow32 | ((ulong)point3 << 32) | ((ulong)point2 << 48);
+                var sortKey = (uint)m.SortKey | ((ulong)point3 << 32) | ((ulong)point2 << 48);
                 topN.Add(new FzfRank(row, totalScore, sortKey));
             }
         }

@@ -50,7 +50,7 @@ public sealed class NameSearchTests
     [TestMethod]
     public void SearchStreaming_RefinedKeysMatchTheHighlightMaskOnOverlapsAndNormalizedNames()
     {
-        string[] names = ["aaa.txt", "aaa_aaa", "aaaaaa", "aAaa", "b-AAA", "报告ＡＡＡ", "a-a-a", "e\u0301aaa"];
+        string[] names = ["aaa.txt", "aaa_aaa", "aaaaaa", "baaaaa-aaA-aaaaaaa.txt", "aaaAAA-aaa", "aAaa", "b-AAA", "报告ＡＡＡ", "a-a-a", "e\u0301aaa"];
         var entries = names.Select((name, i) => new FileRecord((ulong)i + 2, 1, name, FileRecordFlags.None));
         using var fixture = LiveIndexFixture.Build("Z", entries.Prepend(LiveIndexFixture.Root()));
         var pattern = Core.SearchIndex.Fzf.FzfPattern.Parse("aaa");
