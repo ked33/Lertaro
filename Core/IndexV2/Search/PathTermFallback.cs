@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using System.Text;
 using Lertaro.Core.SearchIndex.Fzf;
 
 using Lertaro.Core.IndexV2.Delta;
@@ -44,18 +43,11 @@ internal static class PathTermFallback
             // query would leave this pooled scratch sized for it forever. See SearchScratchPolicy.
             SearchScratchPolicy.ClearAndTrim(NameHits);
             SearchScratchPolicy.ClearAndTrim(AncestorMemo);
-            AncestorChain.Clear();
+            SearchScratchPolicy.ClearAndTrim(AncestorChain);
         }
     }
 
     private static readonly System.Collections.Concurrent.ConcurrentBag<Scratch> ScratchPool = new();
-
-    private static Scratch RentScratch()
-    {
-        var scratch = ScratchPool.TryTake(out var pooled) ? pooled : new Scratch();
-        scratch.Reset();
-        return scratch;
-    }
 
     // The satisfied-term set is carried as a bitmask, so a query with more terms than bits simply
     // opts out rather than silently matching on a truncated set.
@@ -102,7 +94,7 @@ internal static class PathTermFallback
         // the same way and written in the same breath, so every hit paid four hash lookups where it
         // needs one, and the row walk below then looked the rank up a second time. A broad term set can
         // reach tens of thousands of uniques per query.
-        var scratch = RentScratch();
+        var scratch = ScratchPool.TryTake(out var pooled) ? pooled : new Scratch();
         var nameHits = scratch.NameHits;
         var fullMask = (1 << termCount) - 1;
         try
@@ -121,9 +113,9 @@ internal static class PathTermFallback
                         ref var entry = ref CollectionsMarshal.GetValueRefOrAddDefault(nameHits, m.Uid, out var existed);
                         entry.Mask |= bit;
                         // Keep the strongest term hit as the row's ranking basis.
-                        if (!existed || m.Match.Score > entry.Score)
+                        if (!existed || m.Score > entry.Score)
                         {
-                            entry.Score = m.Match.Score;
+                            entry.Score = m.Score;
                             entry.SortKey = m.SortKey;
                         }
                     }
@@ -184,12 +176,13 @@ internal static class PathTermFallback
                 // An `!term` is satisfied by any segment that lacks it, so the mask above can be filled by
                 // an ANCESTOR while this candidate's own name carries the very text the user excluded. The
                 // veto belongs on the name -- see FzfPatternExclusionExtensions.ExclusionsPass.
-                if (pattern.HasExclusions && !NamePassesExclusions(snapshot, uid, pattern, worker))
+                if (pattern.HasExclusions && !pattern.ExclusionsPass(worker.Decode(snapshot.UniqueNameUtf8(uid))))
                     continue;
 
-                var categoryAdmitsFile = category is not (SearchCategoryFilter.All or SearchCategoryFilter.Folder)
-                    && SearchCategoryClassifier.Matches(category, snapshot.GetUniqueName(uid), isDirectory: false);
-                var fileScopeAdmits = fileNamePatterns == null || FilterPatternHelper.Matches(snapshot.GetUniqueName(uid), fileNamePatterns);
+                var name = category is not (SearchCategoryFilter.All or SearchCategoryFilter.Folder) ? snapshot.GetUniqueName(uid) : null;
+                var categoryAdmitsFile = name != null && SearchCategoryClassifier.Matches(category, name, isDirectory: false);
+                var fileScopeAdmits = fileNamePatterns == null ||
+                    FilterPatternHelper.Matches(name != null ? name.AsSpan() : worker.Decode(snapshot.UniqueNameUtf8(uid)), fileNamePatterns);
                 foreach (var row in snapshot.RowsForUid(uid))
                 {
                     token.ThrowIfCancellationRequested();
@@ -217,6 +210,7 @@ internal static class PathTermFallback
             SearchMatcher.ReturnWorker(worker);
             // Returned before the results are emitted: nothing below reads it, and a caller that stops
             // consuming partway through must not strand it.
+            scratch.Reset();
             ScratchPool.Add(scratch);
         }
 
@@ -255,16 +249,5 @@ internal static class PathTermFallback
                 onResult(result);
             }, token, directoryFilterLower, category: category, fileNamePatterns: fileNamePatterns);
         }
-    }
-
-    // Decodes one unique name into the worker's scratch and applies the query's exclusions to it. Only
-    // the verdict survives: the same scratch is reused by the ancestor walk this is called from.
-    private static bool NamePassesExclusions(Snapshot snapshot, int uid, FzfPattern pattern, SearchMatcher.Worker worker)
-    {
-        var utf8 = snapshot.UniqueNameUtf8(uid);
-        if (worker.Scratch.Length < utf8.Length)
-            worker.Scratch = new char[Math.Max(utf8.Length, worker.Scratch.Length * 2)];
-        var written = Encoding.UTF8.GetChars(utf8, worker.Scratch);
-        return pattern.ExclusionsPass(worker.Scratch.AsSpan(0, written));
     }
 }

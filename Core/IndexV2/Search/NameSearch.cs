@@ -48,9 +48,7 @@ internal static class NameSearch
             ? keep
             : (int)Math.Min((long)keep * RefinementHeadroomFactor, everything);
         var topN = new FzfTopN(Math.Max(scanKeep, 1), IndexFileTypeFilter.Create(snapshot, delta));
-        // CollectRanks hands its rented hit list back instead of recycling it, because the fallback below
-        // needs to know which uids the WHOLE query already matched (see BuildReportedUids); the finally is
-        // what keeps that from leaking the list whenever a superseded search cancels out of here.
+        // Only queries eligible for per-term fallback need the hit list during refinement.
         var hits = CollectRanks(snapshot, delta, pattern, matchAll, directoryContext, topN, token, fileNamePatterns, category);
 
         try
@@ -111,7 +109,7 @@ internal static class NameSearch
         // work requires a candidate/page limit or a narrower search contract.
         if (emitted < limit)
         {
-            var reportedUids = BuildReportedUids(pattern, hits);
+            var reportedUids = BuildReportedUids(hits);
             PathTermFallback.SearchStreaming(snapshot, delta, pattern, limit - emitted, result =>
             {
                 SearchResultRelevance.Apply(result, pattern);
@@ -129,10 +127,9 @@ internal static class NameSearch
     // and the fallback is skipped, so this stays bounded by the rows that did not fill the page (plus any whose
     // rows the directory/file filters dropped). Null for the shapes that pass does not handle per-term
     // (OR-first branch queries, whose recursive call keeps the old "assume it was reported" rule).
-    private static HashSet<int>? BuildReportedUids(FzfPattern pattern, List<UniqueMatch>? hits)
+    private static HashSet<int>? BuildReportedUids(List<UniqueMatch>? hits)
     {
-        if (hits == null || pattern.OrGroups != null
-            || pattern.TermSets.Length < 2 || pattern.TermSets.Length > PathTermFallback.MaxTerms)
+        if (hits == null)
             return null;
 
         var uids = new HashSet<int>(hits.Count);
@@ -264,10 +261,7 @@ internal static class NameSearch
         return delta.GetFullPath(row).StartsWith(ctx.FilterLower, StringComparison.OrdinalIgnoreCase);
     }
 
-    // Fills topN with every ranked candidate and hands back the rented hit list phase A matched on (null
-    // when there is no pattern to match, i.e. a bare-drive listing). The caller owns that list and returns
-    // it to the pool -- see the try/finally in SearchStreaming, which needs it to tell PathTermFallback
-    // which uids the whole query already matched.
+    // Return the rented list to the caller only when PathTermFallback needs the whole-query uids.
     private static List<UniqueMatch>? CollectRanks(Snapshot snapshot, DeltaOverlay delta, FzfPattern pattern, bool matchAll, DirectoryContext ctx, FzfTopN topN, CancellationToken token, string[]? fileNamePatterns, SearchCategoryFilter category)
     {
         List<UniqueMatch>? rentHits = null;
@@ -338,11 +332,8 @@ internal static class NameSearch
                 foreach (var m in hits)
                 {
                     token.ThrowIfCancellationRequested();
-                    var name = needsName ? snapshot.GetUniqueName(m.Uid) : null;
                     var categoryAdmitsFile = categoryNeedsName &&
-                        SearchCategoryClassifier.Matches(category, name, isDirectory: false);
-                    var fileScopeAdmits = fileNamePatterns == null ||
-                        FilterPatternHelper.Matches(name!, fileNamePatterns);
+                        SearchCategoryClassifier.Matches(category, snapshot.GetUniqueName(m.Uid), isDirectory: false);
                     foreach (var row in snapshot.RowsForUid(m.Uid))
                     {
                         token.ThrowIfCancellationRequested();
@@ -351,18 +342,23 @@ internal static class NameSearch
                         if (membership != null && !RowMatchesFilter(snapshot, delta, row, ctx, membership))
                             continue;
                         var isDirectory = (flags[row] & (ushort)FileRecordFlags.Directory) != 0;
-                        if (!isDirectory && !fileScopeAdmits)
+                        if (!isDirectory && !m.AdmitsFile)
                             continue;
                         if (category != SearchCategoryFilter.All &&
                             !(isDirectory ? categoryAdmitsDir : categoryAdmitsFile))
                             continue;
                         // The per-unique sort key applies verbatim to every row of that unique --
                         // EntryIndex isn't packed into the key, so nothing is recomputed per row.
-                        topN.Add(new FzfRank(row, m.Match.Score, m.SortKey));
+                        topN.Add(new FzfRank(row, m.Score, m.SortKey));
                     }
                 }
             }
 
+            if (rentHits != null && (pattern.OrGroups != null || pattern.TermSets.Length is < 2 or > PathTermFallback.MaxTerms))
+            {
+                SearchMatcher.ReturnHitList(rentHits);
+                rentHits = null;
+            }
             MatchDeltaRows(snapshot, delta, pattern, matchAll, ctx, topN, fileNamePatterns, category, token);
             return rentHits;
         }
@@ -380,10 +376,7 @@ internal static class NameSearch
     {
         if (snapshot.IsUniqueAscii(uid))
             return FzfBytePattern.ForDefaultScheme(0, utf8, EmptyPatternMatch).SortKey;
-        if (worker.Scratch.Length < utf8.Length)
-            worker.Scratch = new char[Math.Max(utf8.Length, worker.Scratch.Length * 2)];
-        var written = System.Text.Encoding.UTF8.GetChars(utf8, worker.Scratch);
-        return FzfResultRank.ForDefaultScheme(0, worker.Scratch.AsSpan(0, written), EmptyPatternMatch).SortKey;
+        return FzfResultRank.ForDefaultScheme(0, worker.Decode(utf8), EmptyPatternMatch).SortKey;
     }
 
     // Delta churn is always small (live USN/watcher batches, not bulk scans), so both loops just check

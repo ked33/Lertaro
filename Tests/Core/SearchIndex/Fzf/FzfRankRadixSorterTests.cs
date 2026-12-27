@@ -6,6 +6,27 @@ namespace Lertaro.Core.Tests.SearchIndex.Fzf;
 public sealed class FzfRankRadixSorterTests
 {
     [TestMethod]
+    public void Sort_SparseAndFullWidthKeysPreserveSignedIndicesAndStableTies()
+    {
+        var random = new Random(537);
+        foreach (var mask in new[] { 0UL, 0xff00_0000_0000_0000UL, 0x0000_ff00_0000_00ffUL, ulong.MaxValue })
+        {
+            var ranks = new List<FzfRank>();
+            for (var i = 0; i < 1024; i++)
+            {
+                var index = i % 3 == 0 ? int.MinValue : int.MaxValue;
+                var key = ((ulong)random.NextInt64() << 1 | (uint)(i & 1)) & mask;
+                ranks.Add(new FzfRank(index, i, key));
+            }
+            var expected = ranks.OrderBy(rank => rank.SortKey).ThenBy(rank => rank.EntryIndex).ToArray();
+
+            FzfRankRadixSorter.Sort(ranks);
+
+            CollectionAssert.AreEqual(expected, ranks);
+        }
+    }
+
+    [TestMethod]
     public void Sort_SmallList_OrdersAscendingBySortKey()
     {
         var ranks = new List<FzfRank>

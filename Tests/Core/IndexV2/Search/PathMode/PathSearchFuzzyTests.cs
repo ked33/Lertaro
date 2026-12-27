@@ -1,3 +1,4 @@
+using Lertaro.Core.IndexV2.Delta;
 using Lertaro.Core.IndexV2.Search.PathMode;
 using Lertaro.Core.SearchIndex.Fzf;
 
@@ -10,6 +11,40 @@ namespace Lertaro.Core.Tests.IndexV2.Search.PathMode;
 [TestClass]
 public sealed class PathSearchFuzzyTests
 {
+    [TestMethod]
+    [DataRow("report")]
+    [DataRow(@"docs\report")]
+    public void SearchStreaming_TiedOverridesAndLinksKeepTheirPhysicalRowsAcrossTombstones(string query)
+    {
+        using var fixture = LiveIndexFixture.Build("Z",
+        [
+            LiveIndexFixture.Root(),
+            new(2, 1, "docs", FileRecordFlags.Directory),
+            new(3, 2, "old-a", FileRecordFlags.None),
+            new(4, 2, "old-b", FileRecordFlags.None),
+        ]);
+        fixture.Index.Mutate((_, delta) =>
+        {
+            delta.Upsert(4, 2, "report-b.txt", FileRecordFlags.None, 4, 0, 0, 0);
+            delta.Upsert(3, 2, "report-a.txt", FileRecordFlags.None, 3, 0, 0, 0);
+            delta.Upsert(5, 2, "report-x.txt", FileRecordFlags.None, 5, 0, 0, 0);
+            delta.Remove(5);
+            DeltaLinkOps.AddLink(delta, 6, 2, "report-d.txt", FileRecordFlags.None);
+            DeltaLinkOps.AddLink(delta, 6, 2, "report-c.txt", FileRecordFlags.None);
+        });
+
+        fixture.Index.Read<object?>((snapshot, delta) =>
+        {
+            var rows = new List<SearchResult>();
+            PathSearchFuzzy.SearchStreaming(snapshot, delta, query, int.MaxValue, rows.Add, CancellationToken.None, null);
+            CollectionAssert.AreEqual(new[] { "report-a.txt", "report-b.txt", "report-d.txt", "report-c.txt" },
+                rows.ConvertAll(row => row.Name));
+            CollectionAssert.AreEqual(new long[] { 3, 4, 0, 0 }, rows.ConvertAll(row => row.Metadata.Size));
+            Assert.HasCount(1, rows.Select(row => row.RankSortKey).Distinct());
+            return null;
+        });
+    }
+
     [TestMethod]
     public void BoundedParallelPathSearch_EqualKeysAlwaysKeepTheSameRows()
     {

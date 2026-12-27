@@ -1,14 +1,20 @@
+using System.Runtime.InteropServices;
+
 namespace Lertaro.Core.IndexV2.Delta;
 
 // Builds paths from DeltaOverlay state. Keep parent resolution order aligned with DeltaChildLookup.
 internal static class DeltaPathBuilder
 {
+    [ThreadStatic] private static List<string>? _segments;
+
     // Same Path.Combine chain as Snapshot.GetFullPath, with delta overrides patched in along the walk.
     // Stepping onto a renamed-away row forwards to the FRN's live row (delta or base); with no live
     // row yet, the accumulated tail hangs off the source root, like the old engine's re-orphaned rows.
-    public static string GetFullPath(DeltaOverlay o, int baseRow)
+    public static string GetFullPath(DeltaOverlay o, int baseRow, string? leafName = null)
     {
-        var segments = new List<string>(8);
+        // A renamed parent can recurse into this method. Only reuse a finished walk's list.
+        var segments = _segments ?? new List<string>(8);
+        _segments = null;
         var current = baseRow;
         for (var depth = 0; depth < 512; depth++)
         {
@@ -25,7 +31,13 @@ internal static class DeltaPathBuilder
             }
 
             var parent = o.ParentOf(current);
-            segments.Add(o.NameOf(current));
+            var name = depth == 0 && leafName != null ? leafName : o.NameOf(current);
+            if (name.Length != 0)
+            {
+                if (segments.Count != 0 && name[^1] != '\\')
+                    segments.Add("\\");
+                segments.Add(name);
+            }
             if (parent < 0 || parent == current)
                 break;
             current = parent;
@@ -58,15 +70,15 @@ internal static class DeltaPathBuilder
 
     private static string AppendSegments(string basePath, List<string> reversedSegments)
     {
-        var builder = new System.Text.StringBuilder(basePath, 64);
-        for (var i = reversedSegments.Count - 1; i >= 0; i--)
-        {
-            if (reversedSegments[i].Length == 0)
-                continue;
-            if (builder[^1] != '\\')
-                builder.Append('\\');
-            builder.Append(reversedSegments[i]);
-        }
-        return builder.ToString();
+        if (reversedSegments.Count != 0 && basePath[^1] != '\\')
+            reversedSegments.Add("\\");
+        reversedSegments.Add(basePath);
+        reversedSegments.Reverse();
+        var path = reversedSegments.Count == 1
+            ? new string(basePath.AsSpan())
+            : string.Concat(CollectionsMarshal.AsSpan(reversedSegments));
+        reversedSegments.Clear();
+        _segments = reversedSegments;
+        return path;
     }
 }

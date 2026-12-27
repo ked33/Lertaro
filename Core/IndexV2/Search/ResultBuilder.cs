@@ -30,10 +30,11 @@ internal static class ResultBuilder
 
         var (size, creation, lastWrite, lastAccess) = delta.MetadataOf(entryIndex);
         var flags = delta.BaseOverrides.TryGetValue(entryIndex, out var o) ? (FileRecordFlags)o.Flags : (FileRecordFlags)snapshot.Flags[entryIndex];
+        var name = o != null ? o.Name : delta.Snapshot.GetName(entryIndex);
         return new SearchResult
         {
-            Name = delta.NameOf(entryIndex),
-            Path = delta.GetFullPath(entryIndex),
+            Name = name,
+            Path = DeltaPathBuilder.GetFullPath(delta, entryIndex, name),
             IsDir = (flags & FileRecordFlags.Directory) != 0,
             Drive = snapshot.SourceKey,
             Attributes = FileRecordFlagsHelper.ToAttributes(flags),

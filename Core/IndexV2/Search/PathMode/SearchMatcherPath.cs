@@ -1,4 +1,3 @@
-using System.Text;
 using Lertaro.Core.SearchIndex.Fzf;
 
 using Lertaro.Core.IndexV2.Persistence;
@@ -23,22 +22,24 @@ internal static class SearchMatcherPath
     internal static List<PathUniqueMatch> MatchUniquesForPath(Snapshot snapshot, FzfPattern? pattern, CancellationToken token = default,
         string[]? fileNamePatterns = null, SearchCategoryFilter category = SearchCategoryFilter.All)
     {
-        var merged = new List<PathUniqueMatch>();
         var admitsDirectory = category is SearchCategoryFilter.All or SearchCategoryFilter.Folder;
-        bool AdmitsFile(int uid, SearchMatcher.Worker worker)
+        bool AdmitsFile(int uid, SearchMatcher.Worker worker, out ReadOnlySpan<char> decoded)
         {
+            decoded = default;
             if (category == SearchCategoryFilter.Folder) return false;
             if (category != SearchCategoryFilter.All)
-                return FilterPatternHelper.MatchesSearchResult(snapshot.GetUniqueName(uid), false, fileNamePatterns, category);
+            {
+                var name = snapshot.GetUniqueName(uid);
+                decoded = name;
+                return FilterPatternHelper.MatchesSearchResult(name, false, fileNamePatterns, category);
+            }
             if (fileNamePatterns == null) return true;
-            // Decode into the existing worker buffer: a scope check needs no retained name string.
-            var utf8 = snapshot.UniqueNameUtf8(uid);
-            if (worker.Scratch.Length < utf8.Length) worker.Scratch = new char[Math.Max(utf8.Length, worker.Scratch.Length * 2)];
-            var written = Encoding.UTF8.GetChars(utf8, worker.Scratch);
-            return FilterPatternHelper.Matches(worker.Scratch.AsSpan(0, written), fileNamePatterns);
+            decoded = worker.Decode(snapshot.UniqueNameUtf8(uid));
+            return FilterPatternHelper.Matches(decoded, fileNamePatterns);
         }
         if (pattern == null)
         {
+            var matches = new List<PathUniqueMatch>();
             var worker = SearchMatcher.RentWorker();
             try
             {
@@ -48,16 +49,18 @@ internal static class SearchMatcherPath
                     // getting it from ParallelOptions. Cheap on an already-cancelled token, and this loop is
                     // over every unique name on the drive.
                     token.ThrowIfCancellationRequested();
-                    var admitsFile = AdmitsFile(uid, worker);
+                    var admitsFile = AdmitsFile(uid, worker, out var name);
                     if (!admitsFile && !(admitsDirectory && SearchMatcher.HasDirectoryRow(snapshot, uid))) continue;
                     var utf8 = snapshot.UniqueNameUtf8(uid);
                     if (utf8.Length == 0)
                         continue;
-                    merged.Add(new PathUniqueMatch(uid, default, 0xFFFFFFFFu, NameCharLength(snapshot, uid, worker, utf8), admitsFile));
+                    var length = snapshot.IsUniqueAscii(uid) ? utf8.Length
+                        : name.IsEmpty ? worker.Decode(utf8).Length : name.Length;
+                    matches.Add(new PathUniqueMatch(uid, default, 0xFFFFFFFFu, length, admitsFile));
                 }
             }
             finally { SearchMatcher.ReturnWorker(worker); }
-            return merged;
+            return matches;
         }
 
         var ctx = SearchMatcher.BuildContext(pattern);
@@ -79,15 +82,18 @@ internal static class SearchMatcherPath
                 {
                     if (ctx.CanFilter && ((masks[uid] & ctx.RequiredMask) != ctx.RequiredMask || !SearchMatcher.PassesOrSets(masks[uid], ctx.OrSetMasks)))
                         continue;
-                    var admitsFile = AdmitsFile(uid, worker);
+                    var admitsFile = AdmitsFile(uid, worker, out var name);
                     if (!admitsFile && !(admitsDirectory && SearchMatcher.HasDirectoryRow(snapshot, uid))) continue;
-                    PathMatchOne(snapshot, ctx, uid, worker, hits, admitsFile);
+                    PathMatchOne(snapshot, ctx, uid, worker, hits, admitsFile, name);
                 }
                 perChunk[chunk] = hits;
                 return worker;
             },
             SearchMatcher.ReturnWorker);
 
+        if (perChunk.Length == 1)
+            return perChunk[0]!;
+        var merged = new List<PathUniqueMatch>(perChunk.Sum(hits => hits?.Count ?? 0));
         foreach (var hits in perChunk)
         {
             if (hits != null)
@@ -96,10 +102,11 @@ internal static class SearchMatcherPath
         return merged;
     }
 
-    private static void PathMatchOne(Snapshot snapshot, SearchMatcher.QueryContext ctx, int uid, SearchMatcher.Worker worker, List<PathUniqueMatch> hits, bool admitsFile)
+    private static void PathMatchOne(Snapshot snapshot, SearchMatcher.QueryContext ctx, int uid, SearchMatcher.Worker worker,
+        List<PathUniqueMatch> hits, bool admitsFile, ReadOnlySpan<char> name)
     {
         var utf8 = snapshot.UniqueNameUtf8(uid);
-        if (utf8.Length == 0)
+        if (utf8.IsEmpty)
             return;
 
         if (snapshot.IsUniqueAscii(uid))
@@ -114,10 +121,8 @@ internal static class SearchMatcherPath
             return;
         }
 
-        if (worker.Scratch.Length < utf8.Length)
-            worker.Scratch = new char[Math.Max(utf8.Length, worker.Scratch.Length * 2)];
-        var written = Encoding.UTF8.GetChars(utf8, worker.Scratch);
-        var name = worker.Scratch.AsSpan(0, written);
+        if (name.IsEmpty)
+            name = worker.Decode(utf8);
 
         // The live reading tier first, exactly as in SearchMatcher.MatchOne; without a live provider
         // the name-tier match runs as always. Looked up once per search on ctx, not per candidate.
@@ -126,13 +131,13 @@ internal static class SearchMatcherPath
         {
             if (live.TryScore(name, worker.Slab, out var liveMatch))
             {
-                hits.Add(new PathUniqueMatch(uid, liveMatch.Score, FzfResultRank.RankLow32(name, liveMatch), written, admitsFile));
+                hits.Add(new PathUniqueMatch(uid, liveMatch.Score, FzfResultRank.RankLow32(name, liveMatch), name.Length, admitsFile));
                 return;
             }
         }
         else if (ctx.Pattern.TryMatch(name, out var match, FzfScoringScheme.Default, worker.Slab))
         {
-            hits.Add(new PathUniqueMatch(uid, match.Score, FzfResultRank.RankLow32(name, match), written, admitsFile));
+            hits.Add(new PathUniqueMatch(uid, match.Score, FzfResultRank.RankLow32(name, match), name.Length, admitsFile));
             return;
         }
 
@@ -143,16 +148,7 @@ internal static class SearchMatcherPath
 
         if (snapshot.HasAliases(uid) && SearchMatcher.TryMatchAliases(snapshot, ctx, uid, worker, out var best))
         {
-            hits.Add(new PathUniqueMatch(uid, best.Score, FzfResultRank.RankLow32(name, best), written, admitsFile));
+            hits.Add(new PathUniqueMatch(uid, best.Score, FzfResultRank.RankLow32(name, best), name.Length, admitsFile));
         }
-    }
-
-    private static int NameCharLength(Snapshot snapshot, int uid, SearchMatcher.Worker worker, ReadOnlySpan<byte> utf8)
-    {
-        if (snapshot.IsUniqueAscii(uid))
-            return utf8.Length;
-        if (worker.Scratch.Length < utf8.Length)
-            worker.Scratch = new char[Math.Max(utf8.Length, worker.Scratch.Length * 2)];
-        return Encoding.UTF8.GetChars(utf8, worker.Scratch);
     }
 }

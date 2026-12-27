@@ -31,6 +31,19 @@ internal static class FzfRankRadixSorter
         }
 
         var live = CollectionsMarshal.AsSpan(ranks);
+        // Most searches vary in only a few bytes. Locate them in one scan instead of building
+        // a full histogram for each constant byte. Flipping the index sign bit cancels in XOR.
+        var first = live[0];
+        uint varyingIndex = 0;
+        ulong varyingKey = 0;
+        foreach (ref readonly var rank in live)
+        {
+            varyingIndex |= (uint)(rank.EntryIndex ^ first.EntryIndex);
+            varyingKey |= rank.SortKey ^ first.SortKey;
+        }
+        if (varyingIndex == 0 && varyingKey == 0)
+            return;
+
         FzfRank[] buffer;
         if (_scratch != null && _scratch.Length >= count)
         {
@@ -51,23 +64,24 @@ internal static class FzfRankRadixSorter
         var from = live;
         var to = scratch;
         var passes = 0;
-        Span<int> buckets = stackalloc int[256];
         Span<int> offsets = stackalloc int[256];
 
         for (var pass = 0; pass < 12; pass++)
         {
-            buckets.Clear();
-            for (var i = 0; i < count; i++)
-                buckets[ByteOf(from[i], pass)]++;
-
-            // Every value shares this byte, so the pass would only copy the data unchanged. Skipping it
-            // also keeps `passes` honest about where the data currently lives.
-            if (buckets[ByteOf(from[0], pass)] == count)
+            var varying = pass < 4 ? varyingIndex >> (pass * 8) : varyingKey >> ((pass - 4) * 8);
+            if ((varying & 0xFF) == 0)
                 continue;
 
             offsets.Clear();
-            for (var i = 1; i < 256; i++)
-                offsets[i] = offsets[i - 1] + buckets[i - 1];
+            for (var i = 0; i < count; i++)
+                offsets[ByteOf(from[i], pass)]++;
+            var start = 0;
+            for (var i = 0; i < offsets.Length; i++)
+            {
+                var size = offsets[i];
+                offsets[i] = start;
+                start += size;
+            }
 
             for (var i = 0; i < count; i++)
                 to[offsets[ByteOf(from[i], pass)]++] = from[i];

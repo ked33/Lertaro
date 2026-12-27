@@ -178,7 +178,7 @@ internal static class PathSearchFuzzy
             finally { SearchMatcher.ReturnWorker(worker); }
         }
 
-        MatchDeltaRowsWithDirectory(snapshot, delta, gate, filePattern, topN, directoryContext.FilterLower, token, fileNamePatterns, category);
+        MatchDeltaRowsWithDirectory(delta, gate, filePattern, topN, directoryContext.FilterLower, token, fileNamePatterns, category);
         return gate;
     }
 
@@ -222,9 +222,7 @@ internal static class PathSearchFuzzy
         }
     }
 
-    // Delta churn is small, so it keeps a plain per-record string path -- correctness over throughput
-    // for a handful of live-updated rows.
-    private static void MatchDeltaRowsWithDirectory(Snapshot snapshot, DeltaOverlay delta, PathGate gate,
+    private static void MatchDeltaRowsWithDirectory(DeltaOverlay delta, PathGate gate,
         FzfPattern? filePattern, FzfTopN topN, string? directoryFilterLower, CancellationToken token,
         string[]? fileNamePatterns, SearchCategoryFilter category)
     {
@@ -233,7 +231,7 @@ internal static class PathSearchFuzzy
         var fileQueryLen = filePattern?.GetTotalTermLength() ?? 0;
         try
         {
-            foreach (var record in delta.RowsToMatch())
+            foreach (var (entryIndex, record) in delta.RowsToMatch())
             {
                 token.ThrowIfCancellationRequested();
                 if (record.Name.Length == 0)
@@ -247,17 +245,15 @@ internal static class PathSearchFuzzy
                 var dirScore = gate.VerifyPath(parentPath, worker);
                 if (dirScore <= 0)
                     continue;
-                var path = delta.GetFullPath(record);
-                if (directoryFilterLower != null && !path.StartsWith(directoryFilterLower, StringComparison.OrdinalIgnoreCase))
+                if (directoryFilterLower != null && !delta.GetFullPath(record).StartsWith(directoryFilterLower, StringComparison.OrdinalIgnoreCase))
                     continue;
 
                 fileMatch = fileMatch with { Score = fileMatch.Score + dirScore };
-                var entryIndex = EntryIndexOf(snapshot, delta, record);
                 if (entryIndex < 0)
                     continue;
 
                 var rank = FzfResultRank.ForDefaultScheme(entryIndex, record.Name, fileMatch);
-                var relativeDepth = GetRelativeDepth(path, parentPath);
+                var relativeDepth = GetRelativeDepth(record.Name, parentPath);
                 var point3 = (ushort)((Math.Min(relativeDepth, 255) << 8) | (Math.Min(record.Name.Length, 255) & 0xFF));
                 var sortKey = rank.SortKey;
                 sortKey &= ~(0xFFFFUL << 32);
@@ -284,8 +280,8 @@ internal static class PathSearchFuzzy
             foreach (var m in hits)
             {
                 token.ThrowIfCancellationRequested();
-                var name = fileNamePatterns != null || category != SearchCategoryFilter.All ? snapshot.GetUniqueName(m.Uid) : string.Empty;
-                var admitsFile = FilterPatternHelper.MatchesSearchResult(name, false, fileNamePatterns, category);
+                var admitsFile = m.AdmitsFile && (category == SearchCategoryFilter.All ||
+                    FilterPatternHelper.MatchesSearchResult(snapshot.GetUniqueName(m.Uid), false, null, category));
                 foreach (var row in snapshot.RowsForUid(m.Uid))
                 {
                     token.ThrowIfCancellationRequested();
@@ -294,7 +290,7 @@ internal static class PathSearchFuzzy
                     if (snapshot.IsDirectory(row) ? category is not (SearchCategoryFilter.All or SearchCategoryFilter.Folder) : !admitsFile) continue;
                     if (membership != null && !NameSearch.RowMatchesFilter(snapshot, delta, row, directoryContext, membership))
                         continue;
-                    topN.Add(new FzfRank(row, m.Match.Score, m.SortKey));
+                    topN.Add(new FzfRank(row, m.Score, m.SortKey));
                 }
             }
         }
@@ -302,7 +298,7 @@ internal static class PathSearchFuzzy
 
         var slab = new FzfSlab();
         var queryLen = pattern.GetTotalTermLength();
-        foreach (var record in delta.RowsToMatch())
+        foreach (var (entryIndex, record) in delta.RowsToMatch())
         {
             token.ThrowIfCancellationRequested();
             if (record.Name.Length == 0)
@@ -312,7 +308,6 @@ internal static class PathSearchFuzzy
                 continue;
             if (directoryContext.FilterLower != null && !delta.GetFullPath(record).StartsWith(directoryContext.FilterLower, StringComparison.OrdinalIgnoreCase))
                 continue;
-            var entryIndex = EntryIndexOf(snapshot, delta, record);
             if (entryIndex < 0)
                 continue;
             topN.Add(FzfResultRank.ForDefaultScheme(entryIndex, record.Name, match));
@@ -320,24 +315,13 @@ internal static class PathSearchFuzzy
         return pattern;
     }
 
-    private static int EntryIndexOf(Snapshot snapshot, DeltaOverlay delta, DeltaOverlay.DeltaRecord record)
+    // DeltaPathBuilder adds a backslash unless the parent already ends with one. Count that
+    // separator and any in the name without walking the parent chain and building the path again.
+    private static int GetRelativeDepth(string name, string parentPath)
     {
-        if (delta.BaseOverrides.ContainsValue(record))
-        {
-            foreach (var (row, r) in delta.BaseOverrides)
-                if (ReferenceEquals(r, record))
-                    return row;
-            return -1;
-        }
-        var added = delta.Added.IndexOf(record);
-        return added < 0 ? -1 : snapshot.Count + added;
-    }
-
-    private static int GetRelativeDepth(string path, string basePath)
-    {
-        var count = 0;
-        for (var i = basePath.Length; i < path.Length; i++)
-            if (path[i] == '\\' || path[i] == '/')
+        var count = parentPath[^1] == '\\' ? 0 : 1;
+        foreach (var ch in name)
+            if (ch is '\\' or '/')
                 count++;
         return count;
     }

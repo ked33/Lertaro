@@ -291,14 +291,19 @@ public sealed class DeltaOverlay
         return TryFindLiveBaseDirectory(record.ParentFrn, out _) || FindAddedDirectory(record.ParentFrn) != null;
     }
 
-    // Rows the delta pass must match by name: overrides (renamed base rows) + live added rows.
-    internal IEnumerable<DeltaRecord> RowsToMatch()
+    // Keep the physical index even across tombstones. Hard links can share an id, and equal
+    // sort keys are resolved by the original row, not by the order of the remaining live rows.
+    internal IEnumerable<(int EntryIndex, DeltaRecord Record)> RowsToMatch()
     {
-        foreach (var record in BaseOverrides.Values)
-            yield return record;
+        foreach (var (row, record) in BaseOverrides)
+            yield return (row, record);
+        var entryIndex = Snapshot.Count;
         foreach (var record in Added)
+        {
             if (!record.Removed)
-                yield return record;
+                yield return (entryIndex, record);
+            entryIndex++;
+        }
     }
 
     internal bool TryFindBaseRow(UInt128 id, out int row)

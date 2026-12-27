@@ -6,6 +6,47 @@ namespace Lertaro.Core.Tests.IndexV2.Search;
 public sealed class NameSearchTests
 {
     [TestMethod]
+    [DataRow("report.txt", "*.md")]
+    [DataRow("report报告.txt", "*.md")]
+    public void SearchStreaming_WildcardRejectionOnlyKeepsTheDirectorySharingTheName(string name, string filter)
+    {
+        using var fixture = LiveIndexFixture.Build("Z",
+        [
+            LiveIndexFixture.Root(),
+            new(2, 1, name, FileRecordFlags.Directory),
+            new(3, 2, name, FileRecordFlags.None),
+            new(4, 2, "report.md", FileRecordFlags.None),
+        ]);
+        var rows = new List<SearchResult>();
+        IndexV2Searcher.SearchStreaming(fixture.Index, "report", int.MaxValue, rows.Add, CancellationToken.None,
+            fileNameFilter: filter);
+
+        Assert.HasCount(2, rows);
+        Assert.AreEqual(name, rows.Single(row => row.IsDir).Name);
+        Assert.AreEqual("report.md", rows.Single(row => !row.IsDir).Name);
+    }
+
+    [TestMethod]
+    public void SearchStreaming_CallbackFailurePropagatesAndDoesNotCacheAPartialPage()
+    {
+        using var fixture = LiveIndexFixture.Build("Z",
+        [
+            LiveIndexFixture.Root(),
+            new(2, 1, "report.txt", FileRecordFlags.None),
+            new(3, 1, "report.md", FileRecordFlags.None),
+        ]);
+        var failure = new InvalidOperationException();
+        var thrown = Assert.ThrowsExactly<InvalidOperationException>(() =>
+            IndexV2Searcher.SearchStreaming(fixture.Index, "report", 2, _ => throw failure, CancellationToken.None));
+        Assert.AreSame(failure, thrown);
+        Assert.AreEqual(0, fixture.Index.SearchPages.RetainedEntryCount);
+
+        var rows = new List<SearchResult>();
+        IndexV2Searcher.SearchStreaming(fixture.Index, "report", 2, rows.Add, CancellationToken.None);
+        Assert.HasCount(2, rows);
+    }
+
+    [TestMethod]
     public void Refinement_CancelledQuery_DoesNotRewriteRanks()
     {
         using var fixture = LiveIndexFixture.Build("Z", [LiveIndexFixture.Root(), new(2, 1, "report.txt", FileRecordFlags.None)]);

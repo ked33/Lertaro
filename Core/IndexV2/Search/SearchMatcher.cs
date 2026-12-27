@@ -11,7 +11,13 @@ using Lertaro.Core.Services.Plugin.DirectoryIndex;
 using Lertaro.Core.IndexV2.Persistence;
 namespace Lertaro.Core.IndexV2.Search;
 
-internal readonly record struct UniqueMatch(int Uid, FzfPatternResult Match, ulong SortKey);
+// Offsets have already been folded into SortKey. Complement a directory-only uid to carry the
+// wildcard verdict without widening this 16-byte hit. Snapshot uids are nonnegative, including 0.
+internal readonly record struct UniqueMatch(int TaggedUid, int Score, ulong SortKey)
+{
+    public bool AdmitsFile => TaggedUid >= 0;
+    public int Uid => AdmitsFile ? TaggedUid : ~TaggedUid;
+}
 
 // Phase A of name search: match every UNIQUE name in the snapshot against the pattern. Pure-ASCII
 // names (baked bit, Snapshot.IsUniqueAscii) match on their raw UTF-8 bytes with zero decode
@@ -33,6 +39,13 @@ internal static class SearchMatcher
         public char[] Scratch = new char[256];
         public char[] AliasScratch = new char[256];
         public char[] NormalizedScratch = new char[256];
+
+        public Span<char> Decode(ReadOnlySpan<byte> utf8)
+        {
+            if (Scratch.Length < utf8.Length)
+                Scratch = new char[Math.Max(utf8.Length, Scratch.Length * 2)];
+            return Scratch.AsSpan(0, Encoding.UTF8.GetChars(utf8, Scratch));
+        }
     }
 
     internal sealed class QueryContext
@@ -234,28 +247,29 @@ internal static class SearchMatcher
         var utf8 = snapshot.UniqueNameUtf8(uid);
         if (utf8.Length == 0)
             return;
-        if (fileNamePatterns != null
-            && !FilterPatternHelper.Matches(snapshot.GetUniqueName(uid), fileNamePatterns)
-            && !HasDirectoryRow(snapshot, uid))
-            return;
+        var ascii = snapshot.IsUniqueAscii(uid);
+        var name = !ascii || fileNamePatterns != null ? worker.Decode(utf8) : default;
+        var taggedUid = uid;
+        if (fileNamePatterns != null && !FilterPatternHelper.Matches(name, fileNamePatterns))
+        {
+            if (!HasDirectoryRow(snapshot, uid))
+                return;
+            taggedUid = ~uid;
+        }
 
-        // Pure-ASCII name: bytes ARE the chars (same values, same offsets) -- match with zero decode.
-        if (snapshot.IsUniqueAscii(uid))
+        // ASCII names match directly on bytes, even when the wildcard needed a decoded span.
+        if (ascii)
         {
             if (ctx.BytePattern.TryMatch(utf8, out var byteMatch, FzfScoringScheme.Default, worker.Slab, worker.ByteBuffers))
             {
-                worker.Hits.Add(new UniqueMatch(uid, byteMatch, FzfBytePattern.ForDefaultScheme(uid, utf8, byteMatch).SortKey));
+                worker.Hits.Add(new UniqueMatch(taggedUid, byteMatch.Score, FzfBytePattern.ForDefaultScheme(uid, utf8, byteMatch).SortKey));
                 return;
             }
             if (snapshot.HasAliases(uid) && TryMatchAliases(snapshot, ctx, uid, worker, out var aliasBest))
-                worker.Hits.Add(new UniqueMatch(uid, aliasBest, FzfBytePattern.ForDefaultScheme(uid, utf8, aliasBest).SortKey));
+                worker.Hits.Add(new UniqueMatch(taggedUid, aliasBest.Score, FzfBytePattern.ForDefaultScheme(uid, utf8, aliasBest).SortKey));
             return;
         }
 
-        if (worker.Scratch.Length < utf8.Length)
-            worker.Scratch = new char[Math.Max(utf8.Length, worker.Scratch.Length * 2)];
-        var written = Encoding.UTF8.GetChars(utf8, worker.Scratch);
-        var name = worker.Scratch.AsSpan(0, written);
         var normalizedBuffer = worker.NormalizedScratch;
         var normalizedLength = SearchTextNormalizer.NormalizeInto(name, ref normalizedBuffer, out _);
         if (normalizedBuffer != null)
@@ -273,13 +287,13 @@ internal static class SearchMatcher
         {
             if (live.TryScore(name, worker.Slab, out var liveMatch))
             {
-                worker.Hits.Add(new UniqueMatch(uid, liveMatch, FzfResultRank.ForDefaultScheme(uid, name, liveMatch).SortKey));
+                worker.Hits.Add(new UniqueMatch(taggedUid, liveMatch.Score, FzfResultRank.ForDefaultScheme(uid, name, liveMatch).SortKey));
                 return;
             }
         }
         else if (ctx.Pattern.TryMatch(name, out var match, FzfScoringScheme.Default, worker.Slab))
         {
-            worker.Hits.Add(new UniqueMatch(uid, match, FzfResultRank.ForDefaultScheme(uid, name, match).SortKey));
+            worker.Hits.Add(new UniqueMatch(taggedUid, match.Score, FzfResultRank.ForDefaultScheme(uid, name, match).SortKey));
             return;
         }
 
@@ -291,7 +305,7 @@ internal static class SearchMatcher
 
         if (snapshot.HasAliases(uid) && TryMatchAliases(snapshot, ctx, uid, worker, out var best))
         {
-            worker.Hits.Add(new UniqueMatch(uid, best, FzfResultRank.ForDefaultScheme(uid, name, best).SortKey));
+            worker.Hits.Add(new UniqueMatch(taggedUid, best.Score, FzfResultRank.ForDefaultScheme(uid, name, best).SortKey));
         }
         // The mixed lane needs no baked entry when the provider spells its readings out on demand: a live
         // provider bakes nothing for a name that needs no Simplified spelling, so HasAliases alone would
@@ -300,7 +314,7 @@ internal static class SearchMatcher
             && (snapshot.HasAliases(uid) || ctx.MixedTerm.Provider is PluginSdk.Abstractions.Plugins.IAliasLiveMatcherProvider)
             && SearchMatcherAliasExtensions.TryMatchMixed(snapshot, ctx, uid, name, out var mixedBest))
         {
-            worker.Hits.Add(new UniqueMatch(uid, mixedBest, FzfResultRank.ForDefaultScheme(uid, name, mixedBest).SortKey));
+            worker.Hits.Add(new UniqueMatch(taggedUid, mixedBest.Score, FzfResultRank.ForDefaultScheme(uid, name, mixedBest).SortKey));
         }
     }
 
