@@ -66,6 +66,25 @@ internal static class HighlightMask
         return highlights;
     }
 
+    // A single literal occurrence yields exactly one run and never calls alias providers.
+    // Repeated (including overlapping) occurrences and normalized names need the general mask.
+    internal static bool TrySingleLiteralRank(ReadOnlySpan<char> text, FzfPattern pattern, out MatchRank rank)
+    {
+        rank = default;
+        if (pattern.OrGroups != null || pattern.TermSets is not [{ Terms: [{ Inverse: false } term] }]
+            || term.Text.Length == 0 || (!System.Text.Ascii.IsValid(text) && SearchTextNormalizer.NeedsNormalization(text)))
+            return false;
+
+        var comparison = term.CaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        var start = text.IndexOf(term.Text, comparison);
+        if (start < 0 || text[(start + 1)..].Contains(term.Text, comparison))
+            return false;
+
+        rank = new MatchRank(MatchRank.TierName, start, (double)term.Text.Length / text.Length,
+            Shape: MatchShape.Classify(text, start, start + term.Text.Length));
+        return true;
+    }
+
     // Ranking-facing: same computation, but works directly off a char span -- the (common) literal and
     // direct-fuzzy tiers never materialize a string at all; a string is only built if some term needs
     // the alias-provider tier, which requires the AliasProviderRegistry/IAliasProvider string APIs.

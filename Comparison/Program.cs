@@ -196,64 +196,61 @@ if (args[0] == "compare")
             output.Write(rank.SortKey);
         }
     }
+    var fuzz = new Random(93014);
+    var scratch = new FzfSlab();
+    var bytesScratch = new FzfByteBuffers();
+    for (var j = 0; j < 100000; j++)
+    {
+        var alphabet = j % 3 == 0 ? "aaAA报告Σσ K123ḿ" : "Aaab_ b.z-0";
+        var value = new string(fuzz.GetItems(alphabet.AsSpan(), fuzz.Next(3, 105)));
+        var term = j % 4 == 0 ? value.Substring(1, fuzz.Next(2, value.Length))
+            : new string(value.Where(c => fuzz.Next(3) == 0).ToArray());
+        var mode = (FzfScoringScheme)fuzz.Next(3);
+        var exactCase = fuzz.Next(2) == 0;
+        var m = FzfFuzzyMatcher.FuzzyMatchV2(value, term, exactCase, mode, scratch);
+        output.Write(m.Score);
+        output.Write(m.Start);
+        output.Write(m.End);
+        if (Ascii.IsValid(value))
+        {
+            var b = FzfByteMatcher.FuzzyMatchV2(Encoding.ASCII.GetBytes(value), Encoding.ASCII.GetBytes(term), exactCase, mode, scratch, bytesScratch);
+            output.Write(b.Score);
+            output.Write(b.Start);
+            output.Write(b.End);
+        }
+    }
+    Console.WriteLine("100000 random V2 cases included");
     output.Flush();
     var bytes = data.GetBuffer().AsSpan(0, (int)data.Length);
     if (args[1] == "old") File.WriteAllBytes("expected.bin", bytes);
-    else if (!bytes.SequenceEqual(File.ReadAllBytes("expected.bin"))) throw new Exception("Different results");
+    else
+    {
+        var old = File.ReadAllBytes("expected.bin");
+        if (!bytes.SequenceEqual(old))
+        {
+            int mismatch = 0;
+            while (mismatch < Math.Min(old.Length, bytes.Length) && old[mismatch] == bytes[mismatch]) mismatch++;
+            throw new Exception($"First mismatch at byte {mismatch} of {bytes.Length} vs {old.Length}");
+        }
+    }
     if (total < 1000 || exceptions < 12) throw new Exception("Insufficient coverage");
     Console.WriteLine($"{args[1]}: {calls} searches, {total} rows, {exceptions} exceptions, 256 rank arrays, {bytes.Length} bytes");
     return;
 }
 
-if (args[0] == "costs")
+if (args[0] == "long")
 {
-    using var sample = new LiveIndex(Snapshot.Open("broad.idx"));
-    using var process = Process.GetCurrentProcess();
-    Console.WriteLine($"opened={process.WorkingSet64} peak={process.PeakWorkingSet64}");
-    var ordered = new List<FzfRank>(size);
-    IndexV2Searcher.SearchStreaming(sample, "report", int.MaxValue,
-        row => ordered.Add(new FzfRank(checked((int)row.Metadata.Size + firstFile - 1), 0, row.RankSortKey)), CancellationToken.None);
-    if (ordered.Count != size) throw new Exception("missing rows");
-    var template = sample.Read((snapshot, delta) =>
+    var queryText = new string('a', 400);
+    var slab = new FzfSlab();
+    var totalScore = 0;
+    for (var k = -2; k < 7; k++)
     {
-        var bySize = new Dictionary<long,int>();
-        for (int r = 0; r < snapshot.Count; r++)
-            if (!snapshot.IsDirectory(r)) bySize.Add(delta.MetadataOf(r).Item1, r);
-        for (int i = 0; i < ordered.Count; i++)
-            ordered[i] = new FzfRank(bySize[ordered[i].EntryIndex - firstFile + 1], 0, ordered[i].SortKey);
-        return ordered.Select(rank => ResultBuilder.ToResult(snapshot, delta, rank)).ToArray();
-    });
-    int received = 0;
-    SearchResult? retained = null;
-    Action<SearchResult> sink = row => { received++; retained = row; };
-    sample.Read<int>((snapshot, delta) =>
-    {
-        foreach (var mode in new[]{ "build", "clone" })
-        {
-            for (var pass = -2; pass < 7; pass++)
-            {
-                received = 0;
-                var mem = GC.GetTotalAllocatedBytes(true);
-                var tick = Stopwatch.GetTimestamp();
-                if (mode == "build")
-                    foreach (var rank in ordered) sink(ResultBuilder.ToResult(snapshot, delta, rank));
-                else
-                    foreach (var row in template) sink(QueryPageCache.Clone(row));
-                var ms = Stopwatch.GetElapsedTime(tick).TotalMilliseconds;
-                if (received != size || retained!.Name != template[^1].Name) throw new Exception("sink mismatch");
-                if (pass >= 0) Console.WriteLine($"cost {mode} {ms:F4} {GC.GetTotalAllocatedBytes(true)-mem}");
-            }
-        }
-        return 0;
-    });
-    return;
-}
-
-if (args[0] == "idle")
-{
-    using var sample = new LiveIndex(Snapshot.Open("repo.idx"));
-    using var process = Process.GetCurrentProcess();
-    Console.WriteLine($"small index opened={process.WorkingSet64} peak={process.PeakWorkingSet64}");
+        var begin = Stopwatch.GetTimestamp();
+        for (var i = 0; i < 1024; i++)
+            totalScore += FzfFuzzyMatcher.FuzzyMatchV2(queryText, queryText, false, FzfScoringScheme.Default, slab).Score;
+        if (k >= 0) Console.WriteLine($"long {args[1]} {Stopwatch.GetElapsedTime(begin).TotalMilliseconds:F4} {totalScore}");
+    }
+    Console.WriteLine($"slab {args[1]} {slab.Scores(0).Length} {slab.Consecutive(0).Length}");
     return;
 }
 

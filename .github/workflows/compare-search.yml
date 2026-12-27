@@ -1,28 +1,83 @@
-name: Search emission costs
+name: Compare search on Windows
 on:
   push:
     branches: [measure-search-ef1e6a54]
 permissions:
   contents: read
 jobs:
-  costs:
+  search:
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ef1e6a545c8a4006ecad0b507647a94a0ab198a8
+          path: old
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: new
           persist-credentials: false
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
-      - shell: pwsh
+      - name: Build the same harness and run contract tests on both versions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Copy-Item -LiteralPath new/Comparison -Destination old/Comparison -Recurse
+          $files = @('IndexV2/Search/NameSearchTests.cs','IndexV2/Search/PathMode/PathSearchFuzzyTests.cs','SearchIndex/Fzf/FzfFuzzyMatcherTests.cs','Services/Plugin/DirectoryIndex/FilterPatternHelperTests.cs')
+          foreach ($path in $files) { Copy-Item "new/Tests/Core/$path" "old/Tests/Core/$path" }
+          foreach ($version in 'old','new') {
+            dotnet test "$version/Tests/Core/Core.csproj" -c Release --filter 'FullyQualifiedName~.NameSearchTests.|FullyQualifiedName~.PathSearchFuzzyTests.|FullyQualifiedName~.FzfFuzzyMatcherTests.|FullyQualifiedName~.FilterPatternHelperTests.' --logger "console;verbosity=normal"
+            dotnet build "$version/Comparison/Comparison.csproj" -c Release
+          }
+          git -C old -c core.quotepath=false ls-files | Set-Content -Encoding utf8NoBOM files.txt
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors
+          dotnet --version
+      - name: Compare ordered results and exceptions byte by byte
+        shell: pwsh
         env:
           DOTNET_TieredCompilation: '0'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          dotnet build Comparison/Comparison.csproj -c Release
+          foreach ($version in 'old','new') {
+            dotnet "$version/Comparison/bin/Release/net10.0-windows/Lertaro.Core.Tests.dll" compare $version
+          }
+      - name: Measure independent processes in alternating order
+        shell: pwsh
+        env:
+          DOTNET_TieredCompilation: '0'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $runner = 'Comparison/bin/Release/net10.0-windows/Lertaro.Core.Tests.dll'
-          git ls-files | Set-Content -Encoding utf8NoBOM files.txt
-          dotnet "$runner" prepare
-          dotnet "$runner" costs
-          dotnet "$runner" idle
+          dotnet "old/$runner" prepare
+          dotnet "old/$runner" long old
+          dotnet "new/$runner" long new
+          foreach ($scenario in 'repo','broad','filtered','delta','path','full') {
+            foreach ($version in 'old','new','new','old','old','new') {
+              $raw = dotnet "$version/$runner" $scenario $version
+              $raw | Tee-Object -FilePath results.jsonl -Append
+            }
+          }
+      - name: Check style on changed sources
+        working-directory: new
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $core = @('Core/IndexV2/Search/NameSearch.cs','Core/IndexV2/Search/PathMode/PathGate.cs','Core/IndexV2/Search/PathMode/PathSearchFuzzy.cs','Core/IndexV2/Search/SearchMatcher.cs','Core/SearchIndex/Fzf/FzfBacktrack.cs','Core/SearchIndex/Fzf/FzfByteMatcher.cs','Core/SearchIndex/Fzf/FzfFuzzyMatcher.cs','Core/SearchIndex/Fzf/FzfScoring.cs','Core/SearchIndex/HighlightMask.cs','Core/Services/Plugin/DirectoryIndex/FilterPatternHelper.cs')
+          $tests = @('Tests/Core/IndexV2/Search/NameSearchTests.cs','Tests/Core/IndexV2/Search/PathMode/PathSearchFuzzyTests.cs','Tests/Core/SearchIndex/Fzf/FzfFuzzyMatcherTests.cs','Tests/Core/Services/Plugin/DirectoryIndex/FilterPatternHelperTests.cs')
+          dotnet format style Core/Core.csproj --no-restore --severity warn --include @core
+          dotnet format style Tests/Core/Core.csproj --no-restore --severity warn --include @tests
+          git diff --stat
+          git diff | Set-Content -Encoding utf8NoBOM ../style.patch
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: SearchMeasurements
+          path: |
+            results.jsonl
+            style.patch
+          if-no-files-found: ignore

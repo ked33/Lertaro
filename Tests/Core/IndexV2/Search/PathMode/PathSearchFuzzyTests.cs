@@ -12,6 +12,34 @@ namespace Lertaro.Core.Tests.IndexV2.Search.PathMode;
 public sealed class PathSearchFuzzyTests
 {
     [TestMethod]
+    public void SearchStreaming_SiblingOverridesFollowTheCurrentParentAcrossQueries()
+    {
+        using var fixture = LiveIndexFixture.Build("Z",
+        [
+            LiveIndexFixture.Root(),
+            new(2, 1, "docs", FileRecordFlags.Directory),
+            new(3, 2, "old", FileRecordFlags.None),
+        ]);
+        fixture.Index.Mutate((_, delta) =>
+        {
+            delta.Upsert(3, 2, "report-1.txt", FileRecordFlags.None, 1, 0, 0, 0);
+            delta.Upsert(4, 2, "report-2.txt", FileRecordFlags.None, 2, 0, 0, 0);
+        });
+        var results = new List<SearchResult>();
+        IndexV2Searcher.SearchStreaming(fixture.Index, @"docs\report", 10, results.Add, CancellationToken.None);
+        Assert.HasCount(2, results);
+        Assert.AreEqual(results[0].RankSortKey, results[1].RankSortKey);
+
+        fixture.Index.Mutate((_, delta) => delta.Upsert(2, 1, "new", FileRecordFlags.Directory, 0, 0, 0, 0));
+        results.Clear();
+        IndexV2Searcher.SearchStreaming(fixture.Index, @"docs\report", 10, results.Add, CancellationToken.None);
+        Assert.IsEmpty(results);
+        IndexV2Searcher.SearchStreaming(fixture.Index, @"new\report", 10, results.Add, CancellationToken.None);
+        Assert.HasCount(2, results);
+        Assert.IsTrue(results.All(r => r.Path.StartsWith(@"Z:\new\", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
     [DataRow("report")]
     [DataRow(@"docs\report")]
     public void SearchStreaming_TiedOverridesAndLinksKeepTheirPhysicalRowsAcrossTombstones(string query)

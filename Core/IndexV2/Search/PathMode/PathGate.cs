@@ -35,6 +35,7 @@ internal sealed class PathGate
     // bare-root parent (parent path == SourceRoot, whose trailing separator swallows the child's own).
     private readonly ConcurrentDictionary<int, (int Score, byte Depth)> _memo = new();
     private readonly PathGateWeighting _weighting;
+    private Dictionary<int, (int Score, double Weight)>? _literalParents;
 
     public PathGate(Snapshot snapshot, DeltaOverlay delta, string dirQuery)
     {
@@ -108,6 +109,37 @@ internal sealed class PathGate
         _memo[parentRow] = verdict;
         return verdict;
     }
+
+    // Only the serial delta scan and its refinement use this per-query memo. A literal hit
+    // on the final segment satisfies a single-segment query without invoking alias providers.
+    // Unresolved parents may redirect by FRN, so they cannot be keyed by ParentBaseRow.
+    internal (int Score, bool TrailingSlash) VerifyDeltaParent(DeltaOverlay.DeltaRecord record, SearchMatcher.Worker worker)
+    {
+        var row = record.ParentBaseRow;
+        if (_literalParents != null && _literalParents.TryGetValue(row, out var cached))
+            return (cached.Score, false);
+
+        var path = _delta.GetParentPath(record);
+        if (row >= 0 && !_delta.IsVisiblyDeleted(row) && _segmentPatterns.Length == 1)
+        {
+            var leaf = path.AsSpan()[(path.AsSpan().LastIndexOfAny('\\', '/') + 1)..];
+            var pattern = _segmentPatterns[0];
+            if (HighlightMask.TrySingleLiteralRank(leaf, pattern, out var rank)
+                && pattern.TryMatch(leaf, out var match, FzfScoringScheme.Default, worker.Slab))
+            {
+                // ponytail: cap distinct parents per query. Beyond the cap, compute on demand.
+                _literalParents ??= new();
+                if (_literalParents.Count < 1024)
+                    _literalParents[row] = (match.Score, rank.Weight);
+                return (match.Score, false);
+            }
+        }
+        return (VerifyPath(path, worker), path.EndsWith('\\'));
+    }
+
+    internal double DeltaParentWeight(DeltaOverlay.DeltaRecord record, SearchMatcher.Worker worker)
+        => _literalParents != null && _literalParents.TryGetValue(record.ParentBaseRow, out var hit)
+            ? hit.Weight : ComputeWeightForPath(_delta.GetParentPath(record), worker);
 
     // String-segment verification for delta rows' parent paths (and delta-touched ancestor chains):
     // same right-to-left consumption over a split path, but with the patterns parsed once per query.

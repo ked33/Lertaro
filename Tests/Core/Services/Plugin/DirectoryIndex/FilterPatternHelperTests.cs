@@ -6,6 +6,18 @@ namespace Lertaro.Core.Tests.Services.Plugin.DirectoryIndex;
 public sealed class FilterPatternHelperTests
 {
     [TestMethod]
+    public void Matches_ExtensionsAndDosWildcardsAgreeWithWin32Translation()
+    {
+        foreach (var pattern in new[] { "*.txt", "*.CS", "*.tar.gz", "*.报告", "*.Σ", "*.", "*.*", "*.?", "*..", "*.*x", "?.txt", "abc.*" })
+        foreach (var name in new[] { "", "abc", "abc.", "X.TXT", ".TXT", "a.cs", "abc.tar.gz", "X.报告", "x.ς", "abc..", "a.X", "x.txt " })
+        {
+            var translated = System.IO.Enumeration.FileSystemName.TranslateWin32Expression(pattern);
+            var expected = System.IO.Enumeration.FileSystemName.MatchesWin32Expression(translated, name, ignoreCase: true);
+            Assert.AreEqual(expected, FilterPatternHelper.Matches(name, [pattern]), $"{pattern} / {name}");
+        }
+    }
+
+    [TestMethod]
     public void Split_EmptyOrWhitespace_DefaultsToMatchAll()
     {
         CollectionAssert.AreEqual(new[] { "*" }, FilterPatternHelper.Split(""));

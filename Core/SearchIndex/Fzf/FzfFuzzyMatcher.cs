@@ -95,13 +95,19 @@ internal static class FzfFuzzyMatcher
 
         var f0 = first[0];
         var width = lastIdx - f0 + 1;
-        var matrixLength = m * width;
+        if (enableFastPaths && width == m)
+            return FzfScoring.Contiguous(minIdx + f0, bonus.AsSpan(f0, m));
+
+        // Row i needs i preceding and m-1-i following characters. Its live band shifts right
+        // one column per row, leaving a zero sentinel before it for the left neighbor.
+        var stride = enableFastPaths ? width - m + 1 : width;
+        var matrixLength = (m - 1) * stride + width;
         var scores = slab?.Scores(matrixLength) ?? new short[matrixLength];
         var consecutive = slab?.Consecutive(matrixLength) ?? new short[matrixLength];
 
         var inGap = false;
         short previous = 0;
-        for (var col = f0; col <= lastIdx; col++)
+        for (var col = f0; col < f0 + stride; col++)
         {
             var rel = col - f0;
             if (chars[col] == firstPatternChar)
@@ -128,8 +134,8 @@ internal static class FzfFuzzyMatcher
         {
             // Text is already folded. Fold this pattern character once per row, not per DP cell.
             var patternChar = caseSensitive ? pattern[pidx] : FzfCharTables.ToLower(pattern[pidx]);
-            var row = pidx * width;
-            var previousRow = row - width;
+            var row = pidx * stride;
+            var previousRow = row - stride;
             inGap = false;
             var start = first[pidx];
             var startRel = start - f0;
@@ -138,7 +144,8 @@ internal static class FzfFuzzyMatcher
                 scores[row + startRel - 1] = 0;
                 consecutive[row + startRel - 1] = 0;
             }
-            for (var col = start; col <= lastIdx; col++)
+            var end = Math.Min(lastIdx, f0 + stride - 1 + pidx);
+            for (var col = start; col <= end; col++)
             {
                 var rel = col - f0;
                 var s2 = rel > 0
@@ -189,7 +196,7 @@ internal static class FzfFuzzyMatcher
             }
         }
 
-        var startIndex = FzfBacktrack.BacktrackStart(scores, consecutive, first, f0, width, m, maxScorePos);
+        var startIndex = FzfBacktrack.BacktrackStart(scores, consecutive, first, f0, stride, m, maxScorePos);
         return new FzfMatchResult(minIdx + startIndex, minIdx + maxScorePos + 1, maxScore);
     }
 

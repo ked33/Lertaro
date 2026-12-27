@@ -49,9 +49,15 @@ public static class FilterPatternHelper
             // and the trailing dot of "*." into the DOS wildcard meaning "no extension". Matching the
             // raw expression would read both literally and quietly disagree with a live walk of the
             // same directory. IsMatchAll stays as a fast path for the pattern nearly everyone uses.
-            if (IsMatchAll(pattern)
-                || System.IO.Enumeration.FileSystemName.MatchesWin32Expression(
-                    System.IO.Enumeration.FileSystemName.TranslateWin32Expression(pattern), name, ignoreCase: true))
+            if (IsMatchAll(pattern))
+                return true;
+            // A plain extension has no DOS wildcards to translate. Keep the Win32 matcher
+            // for its case folding, and translate trailing dots and compound patterns as usual.
+            var expression = pattern is { Length: > 2 } && pattern.StartsWith("*.", StringComparison.Ordinal)
+                && pattern.AsSpan(2).IndexOfAny('.', '*', '?') < 0
+                ? pattern
+                : System.IO.Enumeration.FileSystemName.TranslateWin32Expression(pattern);
+            if (System.IO.Enumeration.FileSystemName.MatchesWin32Expression(expression, name, ignoreCase: true))
                 return true;
         }
         return false;

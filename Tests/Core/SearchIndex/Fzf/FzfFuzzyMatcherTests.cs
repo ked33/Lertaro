@@ -6,6 +6,44 @@ namespace Lertaro.Core.Tests.SearchIndex.Fzf;
 public sealed class FzfFuzzyMatcherTests
 {
     [TestMethod]
+    public void FuzzyMatchV2_PreservesFullMatrixScoresAndOffsetsWhenReusingTheSlab()
+    {
+        var slab = new FzfSlab();
+        var buffers = new FzfByteBuffers();
+        var random = new Random(54213);
+        foreach (var scheme in Enum.GetValues<FzfScoringScheme>())
+        foreach (var sensitive in new[] { false, true })
+        {
+            for (var i = 0; i < 600; i++)
+            {
+                var alphabet = i % 3 == 0 ? "aAab_b-1 KKΣσ报告" : "aAab_b-1 /";
+                var text = new string(random.GetItems(alphabet.AsSpan(), random.Next(3, 70)));
+                var query = i % 2 == 0 ? text.Substring(1, random.Next(2, text.Length))
+                    : new string(text.Where((_, j) => j % 3 != 1).ToArray());
+                var expected = FzfFuzzyMatcher.FuzzyMatchV2(text, query, sensitive, scheme, enableFastPaths: false);
+                Assert.AreEqual(expected, FzfFuzzyMatcher.FuzzyMatchV2(text, query, sensitive, scheme, slab));
+                if (System.Text.Ascii.IsValid(text))
+                    Assert.AreEqual(expected, FzfByteMatcher.FuzzyMatchV2(System.Text.Encoding.ASCII.GetBytes(text),
+                        System.Text.Encoding.ASCII.GetBytes(query), sensitive, scheme, slab, buffers));
+            }
+        }
+    }
+
+    [TestMethod]
+    public void FuzzyMatchV2_LateRepeatedTailStillControlsTheV1Cutoff()
+    {
+        var query = new string('a', 400);
+        foreach (var length in new[] { 400, 625, 626, 1200 })
+        {
+            var text = new string('a', length);
+            var expected = FzfFuzzyMatcher.FuzzyMatchV2(text, query, false, FzfScoringScheme.Default, enableFastPaths: false);
+            Assert.AreEqual(expected, FzfFuzzyMatcher.FuzzyMatchV2(text, query, false, FzfScoringScheme.Default));
+            Assert.AreEqual(expected, FzfByteMatcher.FuzzyMatchV2(System.Text.Encoding.ASCII.GetBytes(text),
+                System.Text.Encoding.ASCII.GetBytes(query), false, FzfScoringScheme.Default, new FzfSlab(), new FzfByteBuffers()));
+        }
+    }
+
+    [TestMethod]
     public void FuzzyMatchV2_EmptyPattern_MatchesAtStartWithZeroScore()
     {
         var result = FzfFuzzyMatcher.FuzzyMatchV2("anything.txt", "", caseSensitive: false, FzfScoringScheme.Default);

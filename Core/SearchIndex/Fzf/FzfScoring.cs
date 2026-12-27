@@ -2,6 +2,23 @@ namespace Lertaro.Core.SearchIndex.Fzf;
 
 internal static class FzfScoring
 {
+    // When the earliest complete subsequence has no gaps, only the main diagonal can
+    // reach the final cell. Use the same running boundary bonus as V2. The cell budget
+    // and the V1 fallback have already been checked against the full scope.
+    internal static FzfMatchResult Contiguous(int start, ReadOnlySpan<short> bonuses)
+    {
+        int first = bonuses[0];
+        var score = FzfAlgorithm.ScoreMatch * bonuses.Length + first * FzfAlgorithm.BonusFirstCharMultiplier;
+        for (var i = 1; i < bonuses.Length; i++)
+        {
+            int bonus = bonuses[i];
+            if (bonus >= FzfAlgorithm.BonusBoundary && bonus > first)
+                first = bonus;
+            score += Math.Max(Math.Max(bonus, first), FzfAlgorithm.BonusConsecutive);
+        }
+        return new FzfMatchResult(start, start + bonuses.Length, score);
+    }
+
     public static bool FindFuzzyScope(ReadOnlySpan<char> text, string pattern, bool caseSensitive, out int start, out int end)
     {
         start = -1;

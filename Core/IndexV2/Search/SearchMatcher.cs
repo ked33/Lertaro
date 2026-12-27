@@ -175,8 +175,16 @@ internal static class SearchMatcher
 
     internal static void MatchUniques(Snapshot snapshot, FzfPattern pattern, List<UniqueMatch> merged, CancellationToken token = default, string[]? fileNamePatterns = null)
     {
-        var ctx = BuildContext(pattern);
         merged.Clear();
+        MatchChunks(snapshot, pattern, merged.AddRange, token, fileNamePatterns);
+    }
+
+    // Consume a worker's hits before its next chunk. The receiver runs serially, and must
+    // finish reading the list before returning. This bounds worker storage by ChunkSize.
+    internal static void MatchChunks(Snapshot snapshot, FzfPattern pattern, Action<List<UniqueMatch>> consume,
+        CancellationToken token, string[]? fileNamePatterns)
+    {
+        var ctx = BuildContext(pattern);
         var mergeLock = new object();
         var chunkCount = (snapshot.UniqueCount + ChunkSize - 1) / ChunkSize;
 
@@ -230,16 +238,15 @@ internal static class SearchMatcher
                         MatchOne(snapshot, ctx, uid, worker, fileNamePatterns);
                     }
                 }
+                if (worker.Hits.Count != 0)
+                {
+                    lock (mergeLock)
+                        consume(worker.Hits);
+                    worker.Hits.Clear();
+                }
                 return worker;
             },
-            worker =>
-            {
-                lock (mergeLock)
-                {
-                    merged.AddRange(worker.Hits);
-                }
-                ReturnWorker(worker);
-            });
+            ReturnWorker);
     }
 
     private static void MatchOne(Snapshot snapshot, QueryContext ctx, int uid, Worker worker, string[]? fileNamePatterns)
