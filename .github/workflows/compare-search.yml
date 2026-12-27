@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ef1e6a545c8a4006ecad0b507647a94a0ab198a8
+          ref: fe40db39816cd19e4466c715c65baaf192bef2b8
           path: old
           persist-credentials: false
       - uses: actions/checkout@v7
@@ -27,10 +27,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           Copy-Item -LiteralPath new/Comparison -Destination old/Comparison -Recurse
-          $files = @('IndexV2/Search/NameSearchTests.cs','IndexV2/Search/PathMode/PathSearchFuzzyTests.cs','SearchIndex/Fzf/FzfFuzzyMatcherTests.cs','Services/Plugin/DirectoryIndex/FilterPatternHelperTests.cs')
+          $files = @('IndexV2/Delta/DeltaPathBuilderTests.cs','IndexV2/Search/NameSearchTests.cs','IndexV2/Search/PathMode/PathSearchFuzzyTests.cs','SearchIndex/Fzf/FzfFuzzyMatcherTests.cs','SearchIndex/Fzf/FzfRankRadixSorterTests.cs','Services/Plugin/DirectoryIndex/FilterPatternHelperTests.cs')
           foreach ($path in $files) { Copy-Item "new/Tests/Core/$path" "old/Tests/Core/$path" }
           foreach ($version in 'old','new') {
-            dotnet test "$version/Tests/Core/Core.csproj" -c Release --filter 'FullyQualifiedName~.NameSearchTests.|FullyQualifiedName~.PathSearchFuzzyTests.|FullyQualifiedName~.FzfFuzzyMatcherTests.|FullyQualifiedName~.FilterPatternHelperTests.' --logger "console;verbosity=normal"
+            dotnet test "$version/Tests/Core/Core.csproj" -c Release --filter 'FullyQualifiedName~.DeltaPathBuilderTests.|FullyQualifiedName~.NameSearchTests.|FullyQualifiedName~.PathSearchFuzzyTests.|FullyQualifiedName~.FzfFuzzyMatcherTests.|FullyQualifiedName~.FzfRankRadixSorterTests.|FullyQualifiedName~.FilterPatternHelperTests.' --logger "console;verbosity=normal"
             dotnet build "$version/Comparison/Comparison.csproj" -c Release
           }
           git -C old -c core.quotepath=false ls-files | Set-Content -Encoding utf8NoBOM files.txt
@@ -55,11 +55,18 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $runner = 'Comparison/bin/Release/net10.0-windows/Lertaro.Core.Tests.dll'
           dotnet "old/$runner" prepare
-          dotnet "new/$runner" idle
-          dotnet "new/$runner" costs
+          foreach ($version in 'old','new') {
+            dotnet "$version/$runner" idle $version
+            dotnet "$version/$runner" costs $version
+          }
+          foreach ($scenario in 'repo','broad','filtered','delta','path','full') {
+            foreach ($version in 'old','new') {
+              dotnet "$version/$runner" $scenario $version verify
+            }
+          }
           dotnet "old/$runner" long old
           dotnet "new/$runner" long new
-          foreach ($scenario in 'prefix16','prefix64','prefix192','suffix') {
+          foreach ($scenario in 'repo','broad','filtered','delta','path','full','prefix16','prefix64','prefix192','suffix') {
             foreach ($version in 'old','new','new','old','old','new') {
               $raw = dotnet "$version/$runner" $scenario $version
               $raw | Tee-Object -FilePath results.jsonl -Append

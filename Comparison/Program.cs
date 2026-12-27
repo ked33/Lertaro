@@ -291,7 +291,7 @@ if (args[0] == "costs")
 {
     using var sample = new LiveIndex(Snapshot.Open("broad.idx"));
     using var process = Process.GetCurrentProcess();
-    Console.WriteLine($"opened={process.WorkingSet64} peak={process.PeakWorkingSet64}");
+    Console.WriteLine($"{args[1]} opened={process.WorkingSet64} peak={process.PeakWorkingSet64}");
     var ordered = new List<FzfRank>(size);
     IndexV2Searcher.SearchStreaming(sample, "report", int.MaxValue,
         row => ordered.Add(new FzfRank(checked((int)row.Metadata.Size + firstFile - 1), 0, row.RankSortKey)), CancellationToken.None);
@@ -323,7 +323,7 @@ if (args[0] == "costs")
                     foreach (var row in template) sink(QueryPageCache.Clone(row));
                 var ms = Stopwatch.GetElapsedTime(tick).TotalMilliseconds;
                 if (received != size || retained!.Name != template[^1].Name) throw new Exception("sink mismatch");
-                if (pass >= 0) Console.WriteLine($"cost {mode} {ms:F4} {GC.GetTotalAllocatedBytes(true)-mem}");
+                if (pass >= 0) Console.WriteLine($"cost {args[1]} {mode} {ms:F4} {GC.GetTotalAllocatedBytes(true)-mem}");
             }
         }
         return 0;
@@ -335,7 +335,7 @@ if (args[0] == "idle")
 {
     using var sample = new LiveIndex(Snapshot.Open("repo.idx"));
     using var process = Process.GetCurrentProcess();
-    Console.WriteLine($"small index opened={process.WorkingSet64} peak={process.PeakWorkingSet64}");
+    Console.WriteLine($"small index {args[1]} opened={process.WorkingSet64} peak={process.PeakWorkingSet64}");
     return;
 }
 
@@ -361,16 +361,21 @@ if (corpus == "delta")
         for (var i = 0; i < 2 * deltaSize; i++)
             delta.Upsert((ulong)i + firstFile, (ulong)(i % directoryCount + 2), $"Report-{i:D6}.txt", FileRecordFlags.None, i, 1, 2, 3);
     });
-if (corpus == "series")
+if (corpus == "series" || args.Length == 3)
 {
     using var sink = new MemoryStream();
     using var writer = new BinaryWriter(sink);
-    IndexV2Searcher.SearchStreaming(live, text, max, row => WriteRow(writer, row), CancellationToken.None);
+    IndexV2Searcher.SearchStreaming(live, text, max, row => WriteRow(writer, row), CancellationToken.None, fileNameFilter: wildcard);
     writer.Flush();
     var path = scenario + ".bin";
     if (args[1] == "old") File.WriteAllBytes(path, sink.ToArray());
     else if (!sink.ToArray().AsSpan().SequenceEqual(File.ReadAllBytes(path)))
         throw new Exception($"Result mismatch on {scenario}");
+    if (args.Length == 3)
+    {
+        Console.WriteLine($"verify {scenario} {args[1]} {sink.Length} bytes");
+        return;
+    }
 }
 long first = 0;
 var rows = 0;
