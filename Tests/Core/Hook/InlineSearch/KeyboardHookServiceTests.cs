@@ -82,6 +82,25 @@ public sealed class KeyboardHookServiceTests
     }
 
     [TestMethod]
+    [DataRow(0x00, 0u)]
+    [DataRow(0x00, 0x10u)]
+    [DataRow(0xFF, 0u)]
+    [DataRow(0xFF, 0x10u)]
+    public void HookCallbackCore_UnpairedOutOfRangeKeyDown_CancelsOnlyThePendingTap(int key, uint flags)
+    {
+        using var service = CreateService("Ctrl");
+        var summons = 0;
+        service.OnDoubleCtrl += () => summons++;
+
+        CtrlTap(service, 1000);
+        Feed(service, key, KeyboardNativeMethods.WM_KEYDOWN, 1070, flags);
+        CtrlTap(service, 1150);
+        Assert.AreEqual(0, summons);
+        CtrlTap(service, 1300);
+        Assert.AreEqual(1, summons);
+    }
+
+    [TestMethod]
     [DataRow(0x41)]
     [DataRow(0x7B)]
     [DataRow(0xA4)]

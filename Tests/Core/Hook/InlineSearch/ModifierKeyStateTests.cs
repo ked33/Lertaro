@@ -64,6 +64,23 @@ public sealed class ModifierKeyStateTests
     }
 
     [TestMethod]
+    [DataRow(-1, false)]
+    [DataRow(0x00, false)]
+    [DataRow(0x01, true)]
+    [DataRow(0xFE, true)]
+    [DataRow(0xFF, false)]
+    [DataRow(0x100, false)]
+    public void OnKeyDown_TracksOnlyKeysThatAFullSnapshotCanClear(int key, bool tracked)
+    {
+        var state = new ModifierKeyState();
+        state.OnKeyDown(key);
+        Assert.AreEqual(tracked, state.HasOtherKeyDown(0xA2));
+
+        state.Synchronize(_ => false, includeAllKeys: true);
+        Assert.IsFalse(state.HasOtherKeyDown(0xA2));
+    }
+
+    [TestMethod]
     public void Synchronize_RemovesModifierStateLostAcrossDesktopTransition()
     {
         var state = new ModifierKeyState();

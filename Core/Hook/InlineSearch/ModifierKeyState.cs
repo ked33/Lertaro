@@ -3,6 +3,9 @@ namespace Lertaro.Core.Hook.InlineSearch;
 // Tracks hook transitions for chords and for keys held before a bare-modifier tap begins.
 internal sealed class ModifierKeyState
 {
+    private const int FirstTrackedKey = 0x01;
+    private const int LastTrackedKey = 0xFE;
+
     private static readonly int[] TrackedModifierKeys =
     [
         0x10, 0xA0, 0xA1,
@@ -21,7 +24,11 @@ internal sealed class ModifierKeyState
 
     public bool HasControlAltOrWindowsDown => IsControlDown || IsAltDown || IsWindowsDown;
 
-    public void OnKeyDown(int vkCode) => _pressedKeys.Add(vkCode);
+    public void OnKeyDown(int vkCode)
+    {
+        // A missing key-up outside the snapshot range would block every future modifier double tap.
+        if (vkCode is >= FirstTrackedKey and <= LastTrackedKey) _pressedKeys.Add(vkCode);
+    }
 
     public void OnKeyUp(int vkCode)
     {
@@ -46,7 +53,7 @@ internal sealed class ModifierKeyState
         if (includeAllKeys)
         {
             // Only a potential modifier tap needs a complete snapshot, including mouse buttons.
-            for (var vkCode = 1; vkCode < 255; vkCode++)
+            for (var vkCode = FirstTrackedKey; vkCode <= LastTrackedKey; vkCode++)
                 SetKey(vkCode, isKeyDown(vkCode));
         }
         else
