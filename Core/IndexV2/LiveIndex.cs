@@ -146,6 +146,7 @@ public sealed class LiveIndex : IDisposable
             var temp = path + ".tmp";
             var store = Compaction.CreateStore(frozen.Snapshot, stamp);
             string? backup = null;
+            var replacing = false;
             long bytes;
             try
             {
@@ -155,49 +156,43 @@ public sealed class LiveIndex : IDisposable
                     if (candidate.Length != bytes || candidate.Count != frozen.Count)
                         throw new InvalidDataException("Staged snapshot does not match the merge.");
 
+                // The old mapping shares delete, which permits rename. Defer deleting its
+                // backup until the last reader has exited and the mapping has been released.
+                replacing = true;
+                FileRecordStoreReplaceHelper.ReplaceWithRetry(temp, path, saved => backup = saved);
+                var next = Snapshot.Open(path);
                 try
                 {
-                    // The old mapping shares delete, which permits rename. Defer deleting its
-                    // backup until the last reader has exited and the mapping has been released.
-                    FileRecordStoreReplaceHelper.ReplaceWithRetry(temp, path, saved => backup = saved);
-                    var next = Snapshot.Open(path);
+                    _lock.EnterWriteLock();
+                    entered = Stopwatch.GetTimestamp();
                     try
                     {
-                        _lock.EnterWriteLock();
-                        entered = Stopwatch.GetTimestamp();
-                        try
-                        {
-                            var overlay = revision == Revision ? new DeltaOverlay(next) : frozen.Rebase(_delta!, next);
-                            _snapshot = next;
-                            _delta = overlay;
-                            Interlocked.Increment(ref _revision);
-                        }
-                        finally { _lock.ExitWriteLock(); }
-                        held += Stopwatch.GetElapsedTime(entered);
+                        var overlay = revision == Revision ? new DeltaOverlay(next) : frozen.Rebase(_delta!, next);
+                        _snapshot = next;
+                        _delta = overlay;
+                        Interlocked.Increment(ref _revision);
                     }
-                    catch
-                    {
-                        next.Dispose();
-                        throw;
-                    }
+                    finally { _lock.ExitWriteLock(); }
+                    held += Stopwatch.GetElapsedTime(entered);
                 }
-                catch (Exception error)
+                catch
                 {
-                    if (backup != null)
-                    {
-                        try { File.Replace(backup, path, null, ignoreMetadataErrors: true); }
-                        catch (Exception rollback)
-                        {
-                            Logger.Log($"[LiveIndex] Could not restore the backup: {rollback.Message}", LogLevel.Error);
-                        }
-                    }
-                    RecoverPublication(path, revision, error);
+                    next.Dispose();
                     throw;
                 }
             }
-            catch
+            catch (Exception error)
             {
+                if (backup != null)
+                {
+                    try { File.Replace(backup, path, null, ignoreMetadataErrors: true); }
+                    catch (Exception rollback)
+                    {
+                        Logger.Log($"[LiveIndex] Could not restore the backup: {rollback.Message}", LogLevel.Error);
+                    }
+                }
                 SnapshotWriterOps.TryDelete(temp);
+                RecoverPublication(path, revision, error, replacing);
                 throw;
             }
 
@@ -212,31 +207,34 @@ public sealed class LiveIndex : IDisposable
 
     internal TimeSpan LastCompactionLockTime { get; private set; }
 
-    private void RecoverPublication(string path, long revision, Exception error)
+    private void RecoverPublication(string path, long revision, Exception error, bool replacing)
     {
+        // Staging can fail before a rename is attempted, e.g. when the cache directory is
+        // blocked. The watcher still needs the same recovery signal if no baseline can open.
+        Snapshot? recovered = null;
+        try { recovered = Snapshot.Open(path); }
+        catch (Exception reopen)
+        {
+            Logger.Log($"[LiveIndex] Could not reopen snapshot: {reopen.Message}", LogLevel.Error);
+        }
+
         _lock.EnterWriteLock();
         try
         {
-            // A batch that arrived during the write still belongs to the live pair. Keep both
-            // intact on failure, including on a non-journal drive with no way to replay it.
-            if (Revision != revision) return;
+            // A failed stage did not change the file. Keep all pending changes in that case,
+            // and never replace a newer live batch with an older readable snapshot.
+            if (recovered != null && (!replacing || Revision != revision))
+            {
+                recovered.Dispose();
+                return;
+            }
             _recoveryStamp ??= new CompactionStamp(_snapshot!.JournalId, _snapshot.NextUsn);
             Interlocked.Increment(ref _revision);
             _snapshot!.Dispose();
-            _snapshot = null;
-            _delta = null;
-            try
-            {
-                _snapshot = Snapshot.Open(path);
-                _delta = new DeltaOverlay(_snapshot);
-            }
-            catch (Exception reopen)
-            {
-                _snapshot?.Dispose();
-                _snapshot = null;
-                Logger.Log($"[LiveIndex] Could not reopen snapshot: {reopen.Message}", LogLevel.Error);
+            _snapshot = recovered;
+            _delta = recovered == null ? null : new DeltaOverlay(recovered);
+            if (recovered == null)
                 throw new ObjectDisposedException(nameof(LiveIndex), error);
-            }
         }
         finally { _lock.ExitWriteLock(); }
     }

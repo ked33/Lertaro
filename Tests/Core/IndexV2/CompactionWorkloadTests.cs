@@ -65,6 +65,26 @@ public sealed class CompactionWorkloadTests(TestContext context)
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void StageFailure_WithoutReadableCache_SignalsRecoveryAtTheDurableStamp(bool structuralChange)
+    {
+        using var fixture = LiveIndexFixture.Build("C", [LiveIndexFixture.Root()]);
+        var live = fixture.Index;
+        live.Compact(fixture.Path, new CompactionStamp(7, 100), force: true);
+        if (structuralChange)
+            live.Mutate((_, d) => d.Upsert(2, 1, "pending", FileRecordFlags.None, 1, 2, 3, 4));
+        var blocker = fixture.Path + ".blocked";
+        File.WriteAllText(blocker, "not a directory");
+        var error = Assert.ThrowsExactly<ObjectDisposedException>(() =>
+            live.Compact(Path.Combine(blocker, "cache.idx"), new CompactionStamp(7, 200), force: true));
+
+        Assert.IsInstanceOfType<IOException>(error.InnerException);
+        Assert.AreEqual(new CompactionStamp(7, 100), live.RecoveryStamp);
+        Assert.ThrowsExactly<ObjectDisposedException>(() => live.ToStore());
+    }
+
+    [TestMethod]
     public async Task ConcurrentBatches_KeepEveryAppliedChangeAndPersistOnlyTheCapturedWatermark()
     {
         using var fixture = LiveIndexFixture.Build("C", [LiveIndexFixture.Root()]);
