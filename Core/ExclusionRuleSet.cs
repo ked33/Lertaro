@@ -1,5 +1,3 @@
-using System.Text.RegularExpressions;
-
 using Lertaro.Core.Indexer.NetworkDrive.Walk;
 using Lertaro.PluginSdk.Helpers;
 
@@ -9,12 +7,9 @@ public sealed class ExclusionRuleSet
 {
     private const int MaxPriorityAncestorDepth = 64;
 
-    private static readonly RegexOptions CompiledOptions =
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled;
-
     private readonly string[] _excludedRoots;
     private readonly NetworkGlobPattern[] _ignoredGlobs;
-    private readonly Regex[] _ignoredRegexes;
+    private readonly IndexRuleRegex[] _ignoredRegexes;
 
     private readonly EffectivePathRule[] _priorityPaths;
     // Exact-path lookup for PathPriorityAt: the rules were scanned one by one per row, which is eight
@@ -50,7 +45,7 @@ public sealed class ExclusionRuleSet
     // HasSeparatorLiteral: whether the pattern itself mentions a path separator (a literal '/' or an
     // escaped backslash). A pattern that does not can never require one at the end of the text, so the
     // separator-suffixed spelling is not tested for it -- see PatternPriorityAt.
-    private readonly record struct EffectiveRegexRule(Regex Pattern, IndexRuleEffect Effect, bool AlwaysTop, bool HasSeparatorLiteral);
+    private readonly record struct EffectiveRegexRule(IndexRuleRegex Pattern, IndexRuleEffect Effect, bool AlwaysTop, bool HasSeparatorLiteral);
 
     /// <summary>
     /// What the rules say about one path: which bucket it lands in, and whether a high rule pins it to the
@@ -66,7 +61,7 @@ public sealed class ExclusionRuleSet
 
         var excludedRoots = new List<string>();
         var ignoredGlobs = new List<NetworkGlobPattern>();
-        var ignoredRegexes = new List<Regex>();
+        var ignoredRegexes = new List<IndexRuleRegex>();
         var priorityPaths = new List<EffectivePathRule>();
         var priorityGlobs = new List<EffectiveGlobRule>();
         var priorityRegexes = new List<EffectiveRegexRule>();
@@ -116,10 +111,10 @@ public sealed class ExclusionRuleSet
 
                 default:
                 {
-                    Regex regex;
+                    IndexRuleRegex regex;
                     try
                     {
-                        regex = new Regex(parsed.Pattern, CompiledOptions, TimeSpan.FromMilliseconds(50));
+                        regex = new IndexRuleRegex(parsed.Pattern);
                     }
                     catch (ArgumentException ex)
                     {
@@ -168,7 +163,7 @@ public sealed class ExclusionRuleSet
         // converted form in play. Everything else gets to skip building it per result.
         _anyPatternCanTellSeparatorsApart =
             _ignoredGlobs.Any(g => g.RawPattern.Contains('/') || g.RawPattern.Contains('['))
-            || _ignoredRegexes.Any(r => r.ToString().Contains('/'));
+            || _ignoredRegexes.Any(r => r.Pattern.Contains('/'));
     }
 
     public static ExclusionRuleSet Empty { get; } = new(Array.Empty<IndexRuleSetting>());

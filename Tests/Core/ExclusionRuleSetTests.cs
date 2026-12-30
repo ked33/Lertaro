@@ -141,6 +141,59 @@ public sealed class ExclusionRuleSetTests
 
         Assert.IsTrue(rules.IsExcludedPath(@"c:\projects\cache.tmp", isDirectory: false));
     }
+
+    [TestMethod]
+    public void IsExcludedPath_RegexTimeoutStillChecksTheMatchingAlternative()
+    {
+        // The first alternative backtracks over every partition of the prefix before reaching the
+        // matching suffix alternative. Dropping the timed-out name would let this file through.
+        var settings = EmptySettings();
+        settings.IgnoredPathRegexes.Add(@"^(?:(a|aa)+$|a+\.tmp$)");
+        var rules = ExclusionRuleSet.From(settings, @"c:\");
+        var prefix = @"c:\projects\" + new string('a', 100);
+
+        Assert.IsTrue(rules.IsExcludedPath(prefix + ".TMP", isDirectory: false));
+        Assert.IsFalse(rules.IsExcludedPath(prefix + ".txt", isDirectory: false));
+        Assert.IsTrue(rules.IsExcludedPath(@"c:\projects\a.tmp", isDirectory: false));
+    }
+
+    [TestMethod]
+    public void GetPriority_RegexTimeoutPreservesThePinAndLaterMatches()
+    {
+        var settings = EmptySettings();
+        settings.IndexRules =
+        [
+            new() { Pattern = @"/^(a|aa)+$/", Effect = IndexRuleEffect.High, AlwaysTop = true }
+        ];
+        var rules = ExclusionRuleSet.From(settings, @"c:\");
+        var miss = @"c:\projects\" + new string('a', 100) + "!";
+
+        Assert.AreEqual(IndexRuleEffect.Normal, rules.GetPriority(miss, isDirectory: false));
+        var hit = rules.GetPriorityVerdict(@"c:\projects\AAA", isDirectory: false);
+        Assert.AreEqual(IndexRuleEffect.High, hit.Effect);
+        Assert.IsTrue(hit.AlwaysTop);
+    }
+
+    [TestMethod]
+    public void GetPriority_RepeatedTimeoutRetiresOnlyTheRunawayRegex()
+    {
+        // The backreference requires the original engine even on retry. A later easy match reveals whether
+        // the rule was retired without relying on a wall-clock assertion.
+        var settings = EmptySettings();
+        settings.IndexRules =
+        [
+            new() { Pattern = @"/^((a|aa)+)\1$/", Effect = IndexRuleEffect.High },
+            new() { Pattern = @"/\.log$/", Effect = IndexRuleEffect.Low }
+        ];
+        var rules = ExclusionRuleSet.From(settings, @"c:\");
+        var miss = @"c:\projects\" + new string('a', 100) + "!";
+
+        Assert.AreEqual(IndexRuleEffect.High, rules.GetPriority(@"c:\projects\aa", isDirectory: false));
+        Assert.AreEqual(IndexRuleEffect.Normal, rules.GetPriority(miss, isDirectory: false));
+        Assert.AreEqual(IndexRuleEffect.Normal, rules.GetPriority(@"c:\projects\aa", isDirectory: false));
+        Assert.AreEqual(IndexRuleEffect.Low, rules.GetPriority(@"c:\projects\file.log", isDirectory: false));
+    }
+
     [TestMethod]
     public void IsExcludedPath_DotPrefixedGlob_MatchesHiddenStyleFolders()
     {
