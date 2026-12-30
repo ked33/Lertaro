@@ -47,6 +47,7 @@
   "Action_GroupName_Cmd": "快捷命令",
   "Action_LocateFolder": "檔案定位",
   "Action_Cut": "剪下",
+  "Action_CopyTextFailed": "無法寫入剪貼簿，請重新複製。",
   "Action_CopyName": "複製名稱",
   "Action_CopyPath": "複製路徑至剪貼簿",
   "Action_CopyQuotedPath": "複製路徑至剪貼簿（含引號）",

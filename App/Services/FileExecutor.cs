@@ -179,14 +179,14 @@ public static class FileExecutor
 
     // Both folder opening routes share this exact sequence. The location route supplies a first-window
     // callback that sends an Explorer selection request for the target item.
-    private static bool TryUseExplorerTabs(Func<bool> openNewTab, Func<bool>? openFirstWindow)
+    private static bool TryUseExplorerTabs(Func<bool> openNewTab, Func<bool>? openFirstWindow, long stopAt = long.MaxValue)
     {
         FolderOpenGate.Wait();
         try
         {
             if (ExplorerTabLocator.HasAvailableExplorerWindow()) return openNewTab();
             if (openFirstWindow == null || !openFirstWindow()) return false;
-            ExplorerTabLocator.WaitForAvailableExplorerWindow();
+            ExplorerTabLocator.WaitForAvailableExplorerWindow(stopAt);
             return true;
         }
         finally
@@ -197,8 +197,9 @@ public static class FileExecutor
 
     // Keep "open" and "open containing folder" on the same serialized Explorer-tab route. The
     // location caller supplies the documented first-window operation so it can select the item.
-    internal static bool TryLocateInNewExplorerTab(string path, Func<bool>? openFirstWindow = null, IntPtr preferredExplorerWindow = default) =>
-        TryUseExplorerTabs(() => ExplorerTabLocator.TryLocateInNewTab(path, preferredExplorerWindow), openFirstWindow);
+    internal static bool TryLocateInNewExplorerTab(string path, Func<bool>? openFirstWindow = null, IntPtr preferredExplorerWindow = default,
+        long stopAt = long.MaxValue) =>
+        TryUseExplorerTabs(() => ExplorerTabLocator.TryLocateInNewTab(path, preferredExplorerWindow, stopAt), openFirstWindow, stopAt);
 
     // Extensions the shell will actually elevate directly via the "runas" verb; anything else is a
     // document, which needs its associated program elevated instead (see BuildStartInfo).

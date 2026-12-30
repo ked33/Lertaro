@@ -77,17 +77,20 @@ internal static class QuickNavigationSubmenuKeepAlive
 
     private static void RememberBounds(MenuItem menuItem, System.Windows.FrameworkElement child)
     {
-        var size = child.RenderSize;
-        if (size.Width <= 0 || size.Height <= 0) return;
+        var bounds = ScreenBounds(child);
+        if (!bounds.IsEmpty) _branches.GetOrCreateValue(menuItem).Bounds = bounds;
+    }
 
-        var scale = System.Windows.Media.VisualTreeHelper.GetDpi(child);
-        var origin = child.PointToScreen(new System.Windows.Point(0, 0));
+    internal static System.Windows.Rect ScreenBounds(System.Windows.FrameworkElement element)
+    {
+        // Closed popups can keep a nonzero layout size after their HWND is gone.
+        var size = element.RenderSize;
+        if (size.Width <= 0 || size.Height <= 0 || System.Windows.PresentationSource.FromVisual(element) == null)
+            return System.Windows.Rect.Empty;
 
-        // Screen space, so the pointer position below compares directly: PointToScreen already returns
-        // device pixels, while RenderSize is DIPs and has to be scaled to match.
-        _branches.GetOrCreateValue(menuItem).Bounds = new System.Windows.Rect(
-            origin.X, origin.Y,
-            size.Width * scale.DpiScaleX, size.Height * scale.DpiScaleY);
+        var scale = System.Windows.Media.VisualTreeHelper.GetDpi(element);
+        var origin = element.PointToScreen(default);
+        return new System.Windows.Rect(origin.X, origin.Y, size.Width * scale.DpiScaleX, size.Height * scale.DpiScaleY);
     }
 
     private static void ReopenIfStillPointedAt(MenuItem menuItem, QuickNavigationSurface contextMenu)
@@ -98,7 +101,8 @@ internal static class QuickNavigationSubmenuKeepAlive
         if (!contextMenu.IsOpen) return;
 
         var branch = _branches.TryGetValue(menuItem, out var state) ? state : null;
-        if (branch == null || !IsPointerOver(menuItem, branch.Bounds)) return;
+        if (branch == null || System.Windows.PresentationSource.FromVisual(menuItem) is not { } source
+            || !IsPointerOver(menuItem, branch.Bounds)) return;
 
         var now = DateTime.UtcNow;
         if (now - branch.LastReopenUtc > TimeSpan.FromSeconds(1)) branch.ReopenCount = 0;
@@ -112,6 +116,7 @@ internal static class QuickNavigationSubmenuKeepAlive
         menuItem.Dispatcher.BeginInvoke(() =>
         {
             if (contextMenu.IsOpen && !menuItem.IsSubmenuOpen
+                && System.Windows.PresentationSource.FromVisual(menuItem) == source
                 && _branches.TryGetValue(menuItem, out var current) && current == branch)
                 menuItem.IsSubmenuOpen = true;
         }, System.Windows.Threading.DispatcherPriority.Send);
@@ -128,13 +133,7 @@ internal static class QuickNavigationSubmenuKeepAlive
 
         // The parent row counts too: the pointer can still be sitting on it when something deselects the
         // row and takes the branch down with it, and that is never a dismissal either.
-        var rowSize = menuItem.RenderSize;
-        if (rowSize.Width <= 0 || rowSize.Height <= 0) return false;
-
-        var scale = System.Windows.Media.VisualTreeHelper.GetDpi(menuItem);
-        var origin = menuItem.PointToScreen(new System.Windows.Point(0, 0));
-        return new System.Windows.Rect(origin.X, origin.Y,
-            rowSize.Width * scale.DpiScaleX, rowSize.Height * scale.DpiScaleY).Contains(pointer);
+        return ScreenBounds(menuItem).Contains(pointer);
     }
 
     private sealed class BranchState

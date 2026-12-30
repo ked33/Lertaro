@@ -1,6 +1,5 @@
 using System.Text;
 using System.Windows.Media;
-using Lertaro.PluginSdk;
 using Lertaro.PluginSdk.Abstractions;
 using Lertaro.PluginSdk.Services;
 using Lertaro.PluginSdk.Helpers;
@@ -27,17 +26,8 @@ public class CopyPathAction : ISearchResultAction
     internal virtual string BuildText(IReadOnlyList<ISearchResult> results)
         => string.Join(Environment.NewLine, results.Select(r => r.FullPath).Where(p => !string.IsNullOrEmpty(p)));
 
-    public void Execute(IReadOnlyList<ISearchResult> results, IPluginSearchWindow view)
-    {
-        try
-        {
-            System.Windows.Clipboard.SetText(BuildText(results));
-        }
-        catch (Exception ex)
-        {
-            Logger.Log($"[{GetType().Name}] Failed to copy path: {ex.Message}", LogLevel.Error);
-        }
-    }
+    public void Execute(IReadOnlyList<ISearchResult> results, IPluginSearchWindow view) =>
+        _ = ClipboardTextWriter.CopyAsync(this, BuildText(results));
 }
 
 public sealed class CopyQuotedPathAction : CopyPathAction

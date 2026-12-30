@@ -49,6 +49,19 @@ public sealed class SearchPipeClientTests
         Assert.AreEqual(3, attempts);
         Assert.IsTrue(result.IsTransportError);
         StringAssert.Contains(result.Message, "timed out");
+        StringAssert.Contains(result.Message, "attempts=3");
+        StringAssert.Contains(result.Message, "elapsedMs=");
+    }
+
+    [TestMethod]
+    public async Task Probe_RetryExhaustionRetainsTheFinalFailureStage()
+    {
+        var attempts = 0;
+        var result = await SearchPipeClient.SendWithProbeRetryAsync(new() { Id = SearchRequestId.Ping },
+            (_, _) => Task.FromResult(Disconnected with { Message = ++attempts == 3 ? "stage=read" : "stage=connect" }),
+            CancellationToken.None, retryDelayMs: 0);
+        StringAssert.StartsWith(result.Message, "stage=read attempts=3 ");
+        Assert.IsTrue(result.IsTransportError);
     }
 
     [TestMethod]

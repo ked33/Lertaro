@@ -47,6 +47,7 @@
   "Action_OpenAdmin": "開く（管理者）",
   "Action_LocateFolder": "ファイルの場所を表示",
   "Action_Cut": "切り取り",
+  "Action_CopyTextFailed": "クリップボードに書き込めませんでした。もう一度コピーしてください。",
   "Action_CopyName": "名前をコピー",
   "Action_CopyPath": "パスをクリップボードにコピー",
   "Action_CopyQuotedPath": "パスをクリップボードにコピー（引用符付き）",

@@ -48,6 +48,7 @@ public static class AppPipeService
 
         while (!ShutdownCts.IsCancellationRequested)
         {
+            var stage = "create";
             try
             {
                 using var server = NamedPipeServerStreamAcl.Create(
@@ -59,8 +60,11 @@ public static class AppPipeService
                     4096, 4096,
                     pipeSecurity);
 
+                stage = "accept";
                 await server.WaitForConnectionAsync(ShutdownCts.Token);
+                stage = "read";
                 var msg = await PipeRequestBinarySerializer.ReadStringAsync(server, ShutdownCts.Token);
+                stage = "dispatch";
                 if (msg == "ACTIVATE")
                 {
                     _ = System.Windows.Application.Current.Dispatcher.BeginInvoke(new Action(() =>
@@ -83,7 +87,7 @@ public static class AppPipeService
             }
             catch (Exception ex)
             {
-                Logger.Log($"[AppPipeService] Named pipe server error: {ex.Message}", LogLevel.Error);
+                Logger.Log($"[AppPipeService] Named pipe server error during {stage}: {ex.GetType().Name} (0x{ex.HResult:X8}): {ex.Message}", LogLevel.Error);
 
                 await Task.Delay(1000, ShutdownCts.Token); // Prevent tight loop on error
             }

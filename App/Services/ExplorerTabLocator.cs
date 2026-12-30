@@ -18,17 +18,17 @@ internal static class ExplorerTabLocator
 
     public static bool TryLocateInNewTab(string path) => TryLocateInNewTab(path, IntPtr.Zero);
 
-    public static bool TryLocateInNewTab(string path, IntPtr preferredExplorerWindow)
+    public static bool TryLocateInNewTab(string path, IntPtr preferredExplorerWindow, long stopAt = long.MaxValue)
     {
         path = Path.TrimEndingDirectorySeparator(UserPathResolver.Expand(path));
         var targetFolder = ExplorerLocateHelper.ResolveContainingFolder(path);
-        return !string.IsNullOrWhiteSpace(targetFolder) && TryOpenInNewTab(targetFolder, Path.GetFileName(path), path, preferredExplorerWindow);
+        return !string.IsNullOrWhiteSpace(targetFolder) && TryOpenInNewTab(targetFolder, Path.GetFileName(path), path, preferredExplorerWindow, stopAt);
     }
 
     public static bool TryOpenFolderInNewTab(string path, IntPtr preferredExplorerWindow = default) =>
         TryOpenInNewTab(path, string.Empty, path, preferredExplorerWindow);
 
-    private static bool TryOpenInNewTab(string targetFolder, string itemName, string sourcePath, IntPtr preferredExplorerWindow)
+    private static bool TryOpenInNewTab(string targetFolder, string itemName, string sourcePath, IntPtr preferredExplorerWindow, long stopAt = long.MaxValue)
     {
         TabOpenGate.Wait();
         try
@@ -37,17 +37,18 @@ internal static class ExplorerTabLocator
             if (explorerWindow == IntPtr.Zero) return false;
 
             var tabsBefore = ExplorerShellWindowsHelper.GetTabHandles(explorerWindow);
-            if (!ExplorerTabUiAutomation.TryOpenNewTab(explorerWindow)) return false;
+            // Waiting for another request can consume the whole budget. Do not open an unused tab.
+            if (Stopwatch.GetTimestamp() >= stopAt || !ExplorerTabUiAutomation.TryOpenNewTab(explorerWindow)) return false;
 
-            var newTab = WaitForNewTab(explorerWindow, tabsBefore);
+            var newTab = WaitForNewTab(explorerWindow, tabsBefore, stopAt);
             if (newTab == IntPtr.Zero) return false;
 
-            var tabExplorer = ExplorerShellWindowsHelper.FindShellWindowForTab(newTab, explorerWindow, waitForMatch: true);
+            var tabExplorer = ExplorerShellWindowsHelper.FindShellWindowForTab(newTab, explorerWindow, waitForMatch: true, stopAt: stopAt);
             if (tabExplorer == null) return false;
 
             try
             {
-                return ExplorerShellWindowsHelper.NavigateAndSelect(tabExplorer, targetFolder, itemName);
+                return ExplorerShellWindowsHelper.NavigateAndSelect(tabExplorer, targetFolder, itemName, stopAt: stopAt);
             }
             finally
             {
@@ -71,11 +72,11 @@ internal static class ExplorerTabLocator
         return TabBearingWindowSeen();
     }
 
-    public static bool WaitForAvailableExplorerWindow()
+    public static bool WaitForAvailableExplorerWindow(long stopAt = long.MaxValue)
     {
         if (Volatile.Read(ref _tabStripState) == TabStripAbsent) return false;
 
-        var deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 2;
+        var deadline = Math.Min(stopAt, Stopwatch.GetTimestamp() + Stopwatch.Frequency * 2);
         while (Stopwatch.GetTimestamp() < deadline)
         {
             if (HasAvailableExplorerWindow()) return true;
@@ -135,9 +136,9 @@ internal static class ExplorerTabLocator
     internal static IntPtr FirstNewTabHandle(IReadOnlySet<IntPtr> tabsBefore, IEnumerable<IntPtr> tabsNow) =>
         tabsNow.FirstOrDefault(tab => !tabsBefore.Contains(tab));
 
-    private static IntPtr WaitForNewTab(IntPtr explorerWindow, HashSet<IntPtr> tabsBefore)
+    private static IntPtr WaitForNewTab(IntPtr explorerWindow, HashSet<IntPtr> tabsBefore, long stopAt)
     {
-        var deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 2;
+        var deadline = Math.Min(stopAt, Stopwatch.GetTimestamp() + Stopwatch.Frequency * 2);
         while (Stopwatch.GetTimestamp() < deadline)
         {
             var newTab = FirstNewTabHandle(tabsBefore, ExplorerShellWindowsHelper.GetTabHandles(explorerWindow));

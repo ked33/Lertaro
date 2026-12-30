@@ -1,8 +1,7 @@
 namespace Lertaro.PluginSdk.Services;
 
 /// <summary>
-/// Reads the clipboard's text through the host, so a plugin gets the same text the quick window's
-/// own auto-fill imports instead of opening the clipboard itself.
+/// Accesses clipboard text through the host's STA dispatcher.
 /// </summary>
 public static class ClipboardService
 {
@@ -11,6 +10,9 @@ public static class ClipboardService
     /// <see langword="null"/> when it holds none or could not be read.
     /// </summary>
     public static Func<string?>? GetTextFunc { get; set; }
+
+    /// <summary>Writes plain text on the host dispatcher. A newer copy supersedes a pending retry.</summary>
+    public static Func<string, Task>? SetTextAsyncFunc { get; set; }
 
     /// <summary>
     /// Returns the clipboard's plain text, or <see langword="null"/> when there is none, the clipboard is

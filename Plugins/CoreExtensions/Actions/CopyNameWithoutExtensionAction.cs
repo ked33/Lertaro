@@ -1,5 +1,4 @@
 using System.Windows.Media;
-using Lertaro.PluginSdk;
 using Lertaro.PluginSdk.Abstractions;
 using Lertaro.PluginSdk.Helpers;
 using Lertaro.PluginSdk.Services;
@@ -23,15 +22,6 @@ public class CopyNameWithoutExtensionAction : ISearchResultAction
     internal static string BuildText(IReadOnlyList<ISearchResult> results)
         => string.Join(Environment.NewLine, results.Select(result => result.IsDir ? result.Name : System.IO.Path.GetFileNameWithoutExtension(result.Name)));
 
-    public void Execute(IReadOnlyList<ISearchResult> results, IPluginSearchWindow view)
-    {
-        try
-        {
-            System.Windows.Clipboard.SetText(BuildText(results));
-        }
-        catch (Exception ex)
-        {
-            Logger.Log($"[CopyNameWithoutExtensionAction] Failed to copy name: {ex.Message}", LogLevel.Error);
-        }
-    }
+    public void Execute(IReadOnlyList<ISearchResult> results, IPluginSearchWindow view) =>
+        _ = ClipboardTextWriter.CopyAsync(this, BuildText(results));
 }

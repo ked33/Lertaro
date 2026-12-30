@@ -348,8 +348,7 @@ public class SettingsViewModel : ViewModelBase
 
     private void ApplyUiState()
     {
-        var status = _statusMonitor.LatestStatus;
-        var settings = _statusMonitor.LatestMachineSettings;
+        var (status, settings) = _statusMonitor.Latest;
         var networkStatuses = _statusMonitor.LatestNetworkStatuses;
         var isServiceReady = status.State != "error";
         Service.UpdateStatus(status);

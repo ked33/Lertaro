@@ -23,22 +23,26 @@ internal sealed class SettingsStatusMonitor
     private readonly object _subscriptionLock = new();
     private readonly CancellationTokenSource _statusSubscriptionCts = new();
     private Task? _statusSubscriptionTask;
+    private Task _refresh = Task.CompletedTask;
 
-    private UsnIndexer.IndexerStatus _latestStatus = new() { State = "error" };
-    private IReadOnlyList<NetworkIndexStatus> _latestNetworkStatuses = Array.Empty<NetworkIndexStatus>();
-    private MachineSettings _latestMachineSettings = new();
+    private volatile UsnIndexer.IndexerStatus _latestStatus = new() { State = "error" };
+    private volatile IReadOnlyList<NetworkIndexStatus> _latestNetworkStatuses = Array.Empty<NetworkIndexStatus>();
+    private volatile MachineSettings? _latestMachineSettings;
 
-    // 1 while a Dispatcher.BeginInvoke(_onStatusUpdated) is queued or running, 0 otherwise -- Interlocked
-    // since ScheduleApplyUiState is called from both the UI thread and background threads (the
-    // status-stream callback, RefreshLists' Task.Run continuation). Coalesces bursts of status pushes (up
-    // to ~10/sec while a drive is actively indexing -- see UsnIndexer.NotifyProgressChanged) into at most
-    // one update in flight plus one queued, instead of one queued per push; an unthrottled queue is what
-    // made Settings tab-switching feel stuck during indexing (issue #112).
+    // Keep one update queued across timer and status-stream callbacks. Clear this before rendering
+    // so a newer snapshot arriving during rendering schedules the next update.
     private int _uiUpdateScheduled;
 
-    public UsnIndexer.IndexerStatus LatestStatus => _latestStatus;
     public IReadOnlyList<NetworkIndexStatus> LatestNetworkStatuses => _latestNetworkStatuses;
-    public MachineSettings LatestMachineSettings => _latestMachineSettings;
+
+    // Capture the settings reference once. A concurrent timeout must never pair a ready status
+    // with default settings that the user could accidentally save.
+    public (UsnIndexer.IndexerStatus Status, MachineSettings Settings) Latest =>
+        Snapshot(_latestStatus, _latestMachineSettings);
+
+    internal static (UsnIndexer.IndexerStatus Status, MachineSettings Settings) Snapshot(
+        UsnIndexer.IndexerStatus status, MachineSettings? settings) =>
+        settings == null ? (new UsnIndexer.IndexerStatus { State = "error" }, new MachineSettings()) : (status, settings);
 
     public SettingsStatusMonitor(SearchService searchService, Action onStatusUpdated)
     {
@@ -62,45 +66,46 @@ internal sealed class SettingsStatusMonitor
         UserNetworkDriveSearch.StatusesChanged -= OnNetworkStatusesChanged;
     }
 
-    public void RefreshLists() => _ = Task.Run(async () =>
+    public void RefreshLists()
     {
-        MachineSettings settings;
-        var isServiceReady = false;
+        lock (_subscriptionLock)
+            _refresh = RefreshIfIdle(_refresh, RefreshAsync, _statusSubscriptionCts.Token);
+    }
 
+    internal static Task RefreshIfIdle(Task current, Func<CancellationToken, Task> refresh, CancellationToken token) =>
+        !current.IsCompleted || token.IsCancellationRequested ? current : Task.Run(() => refresh(token), token);
+
+    private async Task RefreshAsync(CancellationToken token)
+    {
         try
         {
-            isServiceReady = await _searchService.PingAsync();
-            if (isServiceReady)
-            {
-                settings = await _searchService.GetMachineSettingsAsync();
-                _latestNetworkStatuses = _searchService.GetNetworkIndexStatuses();
-            }
-            else
-            {
-                settings = new MachineSettings();
-                _latestNetworkStatuses = Array.Empty<NetworkIndexStatus>();
-            }
+            // The settings response itself proves reachability. Avoid an extra Ping and bound a stalled read.
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(3));
+            var settings = await _searchService.GetMachineSettingsAsync(timeout.Token).ConfigureAwait(false);
+            if (token.IsCancellationRequested) return;
+            _latestNetworkStatuses = _searchService.GetNetworkIndexStatuses();
+            _latestMachineSettings = settings;
         }
-        catch
+        catch (Exception ex)
         {
-            isServiceReady = false;
-            settings = new MachineSettings();
+            if (token.IsCancellationRequested) return;
+            if (ex is OperationCanceledException)
+                Logger.Log("[SettingsStatusMonitor] GetMachineSettings timed out after 3000ms.", LogLevel.Warn);
+            // Keep the last streamed status: a healthy idle service may send no new push after reconnect.
+            _latestMachineSettings = null;
             _latestNetworkStatuses = Array.Empty<NetworkIndexStatus>();
         }
 
-        _latestMachineSettings = settings;
-        if (!isServiceReady)
-            _latestStatus = new UsnIndexer.IndexerStatus { State = "error" };
-
         EnsureStatusSubscription();
         ScheduleApplyUiState();
-    });
+    }
 
     private void EnsureStatusSubscription()
     {
         lock (_subscriptionLock)
         {
-            if (_statusSubscriptionTask is { IsCompleted: false })
+            if (_statusSubscriptionCts.IsCancellationRequested || _statusSubscriptionTask is { IsCompleted: false })
                 return;
 
             _statusSubscriptionTask = StartStatusSubscriptionAsync(_statusSubscriptionCts.Token);
@@ -133,16 +138,19 @@ internal sealed class SettingsStatusMonitor
 
     private void ScheduleApplyUiState()
     {
-        if (Interlocked.CompareExchange(ref _uiUpdateScheduled, 1, 0) != 0)
+        if (_statusSubscriptionCts.IsCancellationRequested || Interlocked.CompareExchange(ref _uiUpdateScheduled, 1, 0) != 0)
             return; // already scheduled/running -- it will pick up the latest state fields once it runs
 
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
         if (dispatcher == null)
+        {
+            Interlocked.Exchange(ref _uiUpdateScheduled, 0);
             return;
+        }
         _ = dispatcher.BeginInvoke(new Action(() =>
         {
-            try { _onStatusUpdated(); }
-            finally { Interlocked.Exchange(ref _uiUpdateScheduled, 0); }
+            Interlocked.Exchange(ref _uiUpdateScheduled, 0);
+            if (!_statusSubscriptionCts.IsCancellationRequested) _onStatusUpdated();
         }));
     }
 }

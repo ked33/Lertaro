@@ -44,6 +44,17 @@ public sealed class ExplorerShellWindowsHelperTests
     }
 
     [TestMethod]
+    public void NavigateAndSelect_ExpiredDeadline_DoesNotStartNavigationBeforeFallback()
+    {
+        var folder = new FakeFolder { Self = new FakeItem { Path = @"C:\old" } };
+        var window = new FakeWindow(new FakeDocument(folder, folder));
+
+        Assert.IsFalse(ExplorerShellWindowsHelper.NavigateAndSelect(window, @"C:\target", "item", stopAt: 0));
+        Assert.IsNull(window.NavigatedTo);
+        Assert.IsNull(window.Document.SelectedItem);
+    }
+
+    [TestMethod]
     public void NavigateAndSelect_WaitsForTheRequestedFolderBeforeSelecting()
     {
         var oldFolder = new FakeFolder { Self = new FakeItem { Path = @"C:\old" } };

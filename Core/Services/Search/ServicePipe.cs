@@ -75,6 +75,17 @@ internal static class ServicePipe
     /// <summary>The PID the SCM has for the running service, or 0 when it is stopped or unknown.</summary>
     private static uint QueryServiceProcessId() => QueryServiceState() is { CurrentState: 4 } status ? status.ProcessId : 0;
 
+    internal static string DescribeState()
+    {
+        var status = QueryServiceState();
+        var state = status.CurrentState switch
+        {
+            1 => "stopped", 2 => "starting", 3 => "stopping", 4 => "running",
+            5 => "resuming", 6 => "pausing", 7 => "paused", _ => "unknown"
+        };
+        return $"service={state} pid={status.ProcessId}";
+    }
+
     internal static bool IsStopped => QueryServiceState().CurrentState == 1;
 
     /// <summary>

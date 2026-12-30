@@ -70,7 +70,8 @@ public sealed class UsnServicePipeServer : IDisposable
                     );
 
                 await pipeServer.WaitForConnectionAsync(token).ConfigureAwait(false);
-                _ = Task.Run(() => HandleClientAsync(pipeServer, token));
+                var accepted = Environment.TickCount64;
+                _ = Task.Run(() => HandleClientAsync(pipeServer, token, accepted));
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -86,10 +87,14 @@ public sealed class UsnServicePipeServer : IDisposable
         }
     }
 
-    private async Task HandleClientAsync(NamedPipeServerStream pipe, CancellationToken token)
+    private async Task HandleClientAsync(NamedPipeServerStream pipe, CancellationToken token, long accepted)
     {
         using (pipe)
         {
+            // Measure only the handoff after accept. Idle time waiting for a client is expected.
+            var queuedMs = Environment.TickCount64 - accepted;
+            if (queuedMs >= 1000 && !token.IsCancellationRequested)
+                Logger.Log($"[PipeServer] Slow dispatch: queuedMs={queuedMs} workers={ThreadPool.ThreadCount} pending={ThreadPool.PendingWorkItemCount}", LogLevel.Warn);
             Logger.Log("[PipeServer] Client connected to pipe.", LogLevel.Debug);
 
             // Who is asking, for every reply below that carries paths. Once per connection, after the first

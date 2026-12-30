@@ -47,6 +47,7 @@
   "Action_OpenAdmin": "Abrir (Administrador)",
   "Action_LocateFolder": "Localizar archivo",
   "Action_Cut": "Cortar",
+  "Action_CopyTextFailed": "No se pudo escribir en el portapapeles. Vuelve a copiar.",
   "Action_CopyName": "Copiar nombre",
   "Action_CopyPath": "Copiar Ruta al Portapapeles",
   "Action_CopyQuotedPath": "Copiar ruta al portapapeles (con comillas)",

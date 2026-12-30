@@ -23,7 +23,6 @@ internal static class ExplorerShellWindowsHelper
     private const string ExplorerWindowClass = "CabinetWClass";
     private const string TabWindowClass = "ShellTabWindowClass";
     private const int MatchPollMs = 50;
-    private static readonly TimeSpan ShellMatchTimeout = TimeSpan.FromSeconds(2);
     private static readonly Guid ShellWindowsClsid = new("9BA05972-F6A8-11CF-A442-00A0C90A8F39");
     private static readonly Guid ShellBrowserService = new("4C96BE40-915C-11CF-99D3-00AA004AE837");
     private static readonly Guid ShellBrowserInterface = new("000214E2-0000-0000-C000-000000000046");
@@ -39,7 +38,7 @@ internal static class ExplorerShellWindowsHelper
     /// And it must not pick arbitrarily: EnumChildWindows returns the ACTIVE tab's window first, verified
     /// against a live two-tab window by switching tabs through UI Automation and watching the order flip.
     /// </remarks>
-    public static IntPtr GetActiveTabHandle(IntPtr explorerHwnd) => FindDescendants(explorerHwnd, TabWindowClass).FirstOrDefault();
+    public static IntPtr GetActiveTabHandle(IntPtr explorerHwnd) => FindDescendants(explorerHwnd, TabWindowClass, firstOnly: true).FirstOrDefault();
 
     /// <summary>
     /// Every tab window of an Explorer window, so a caller can diff a before/after pair and pick up the
@@ -93,9 +92,9 @@ internal static class ExplorerShellWindowsHelper
     /// input-synchronous call (a UI thread handling a message it was sent) -- measured, not assumed, and
     /// one more reason every caller reaches this from a ShellThread.
     /// </remarks>
-    public static object? FindShellWindowForTab(IntPtr tabHwnd, IntPtr cabinetHwnd = default, bool waitForMatch = false)
+    public static object? FindShellWindowForTab(IntPtr tabHwnd, IntPtr cabinetHwnd = default, bool waitForMatch = false, long stopAt = long.MaxValue)
     {
-        var deadline = waitForMatch ? Stopwatch.GetTimestamp() + Stopwatch.Frequency * 2 : 0;
+        var deadline = waitForMatch ? Math.Min(stopAt, Stopwatch.GetTimestamp() + Stopwatch.Frequency * 2) : 0;
         while (true)
         {
             var match = FindShellWindowForTabOnce(tabHwnd, cabinetHwnd);
@@ -115,12 +114,13 @@ internal static class ExplorerShellWindowsHelper
     /// ShellThread, a thread-per-call worker built for exactly this kind of shell work, which also keeps
     /// every COM call on the STA the objects were created on.
     /// </remarks>
-    public static bool NavigateAndSelect(object shellWindow, string folder, string? itemName, Action<IntPtr>? activateWindow = null)
+    public static bool NavigateAndSelect(object shellWindow, string folder, string? itemName, Action<IntPtr>? activateWindow = null, long stopAt = long.MaxValue)
     {
+        if (Stopwatch.GetTimestamp() >= stopAt) return false;
         dynamic window = shellWindow;
         window.Navigate2(folder);
 
-        var deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 2;
+        var deadline = Math.Min(stopAt, Stopwatch.GetTimestamp() + Stopwatch.Frequency * 2);
         while (Stopwatch.GetTimestamp() < deadline)
         {
             try
@@ -150,49 +150,9 @@ internal static class ExplorerShellWindowsHelper
         return false;
     }
 
-    // Folder opening is asynchronous, and QTTabBar can replace the active view while creating its tab.
-    // Reacquire that view each time instead of holding the old tab or issuing another navigation.
-    public static bool TrySelectInOpenedFolder(string folder, string itemName)
-    {
-        var started = Stopwatch.GetTimestamp();
-        Exception? lastError = null;
-        // This includes launching a first Explorer window, not just matching an existing tab.
-        while (Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(5))
-        {
-            object? window = null;
-            try
-            {
-                var hwnd = FindExplorerWindowHandle(IntPtr.Zero);
-                if (hwnd != IntPtr.Zero)
-                {
-                    window = FindShellWindowForTab(GetActiveTabHandle(hwnd), hwnd);
-                    if (window != null && TrySelectInFolder(window, folder, itemName))
-                    {
-                        ActivateExplorerWindow(hwnd);
-                        return true;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                // The shell may still be creating or switching the folder view; retry until ready.
-                lastError = ex;
-            }
-            finally
-            {
-                ReleaseComObject(window);
-            }
-
-            Thread.Sleep(MatchPollMs);
-        }
-
-        Logger.Log($"[ExplorerShellWindowsHelper] Selection in the opened folder timed out for '{Path.Combine(folder, itemName)}'. Last error: {lastError?.Message ?? "none"}", LogLevel.Warn);
-        return false;
-    }
-
     // Granting Explorer foreground permission before launch does not activate the window that
     // eventually receives a QTTabBar/native tab. Activate that exact HWND after its view is ready.
-    private static void ActivateExplorerWindow(IntPtr hwnd)
+    internal static void ActivateExplorerWindow(IntPtr hwnd)
     {
         try
         {
@@ -226,14 +186,19 @@ internal static class ExplorerShellWindowsHelper
         }
     }
 
-    internal static bool TrySelectInFolder(object shellWindow, string folder, string? itemName)
+    internal static bool TrySelectInFolder(object shellWindow, string folder, string? itemName) =>
+        TrySelectInFolder(shellWindow, folder, itemName, out _);
+
+    internal static bool TrySelectInFolder(object shellWindow, string folder, string? itemName, out string stage)
     {
+        stage = "folder-mismatch";
         dynamic window = shellWindow;
         dynamic document = window.Document;
         dynamic shellFolder = document.Folder;
         // A tab still loading may expose the old folder, including an unrelated item of the same name.
         if (!PathsEqual(shellFolder.Self.Path as string, folder)) return false;
         if (string.IsNullOrEmpty(itemName)) return true;
+        stage = "item-not-ready";
         var item = shellFolder.ParseName(itemName);
         if (item == null) return false;
 
@@ -241,6 +206,7 @@ internal static class ExplorerShellWindowsHelper
         const int deselectOthers = 0x4;
         const int ensureVisible = 0x8;
         const int focused = 0x10;
+        stage = "select";
         document.SelectItem(item, select | deselectOthers | ensureVisible | focused);
         return true;
     }
@@ -258,7 +224,15 @@ internal static class ExplorerShellWindowsHelper
         }
     }
 
-    private static object? FindShellWindowForTabOnce(IntPtr tabHwnd, IntPtr cabinetHwnd)
+    private static object? FindShellWindowForTabOnce(IntPtr tabHwnd, IntPtr cabinetHwnd) =>
+        FindShellWindow(window =>
+        {
+            if (cabinetHwnd != IntPtr.Zero && (IntPtr)((dynamic)window).HWND != cabinetHwnd) return false;
+            return tabHwnd == IntPtr.Zero || (TryGetTabHandle(window, out var handle) && handle == tabHwnd);
+        });
+
+    // The caller owns the single returned RCW. All other candidates are released on this STA.
+    internal static object? FindShellWindow(Func<object, bool> matches, Action<Exception>? onError = null)
     {
         object? shellWindows = null;
         try
@@ -276,19 +250,16 @@ internal static class ExplorerShellWindowsHelper
                 try
                 {
                     window = windows.Item(i);
-                    if (window == null) continue;
-
-                    dynamic candidate = window;
-                    if (cabinetHwnd != IntPtr.Zero && (IntPtr)candidate.HWND != cabinetHwnd) continue;
-                    if (tabHwnd != IntPtr.Zero && (!TryGetTabHandle(window, out var handle) || handle != tabHwnd)) continue;
+                    if (window == null || !matches(window)) continue;
 
                     var match = window;
                     window = null; // Ownership moves to the caller, so the finally below must not release it.
                     return match;
                 }
-                catch
+                catch (Exception ex)
                 {
                     // One item that cannot be read or matched is not a reason to give up on the rest.
+                    onError?.Invoke(ex);
                 }
                 finally
                 {
@@ -336,15 +307,16 @@ internal static class ExplorerShellWindowsHelper
 
     // EnumChildWindows walks every descendant, which is the whole point: the tab windows are not children
     // of the window that owns them. FindWindowEx, used here before, only ever looks one level down.
-    private static List<IntPtr> FindDescendants(IntPtr parent, string className)
+    private static List<IntPtr> FindDescendants(IntPtr parent, string className, bool firstOnly = false)
     {
         var found = new List<IntPtr>();
         if (parent == IntPtr.Zero) return found;
 
         EnumChildWindows(parent, (child, _) =>
         {
-            if (HasClassName(child, className)) found.Add(child);
-            return true;
+            if (!HasClassName(child, className)) return true;
+            found.Add(child);
+            return !firstOnly;
         }, IntPtr.Zero);
 
         return found;
@@ -396,7 +368,7 @@ internal static class ExplorerShellWindowsHelper
     private static extern int GetClassName(IntPtr window, StringBuilder className, int maxCount);
 
     [DllImport("user32.dll")]
-    private static extern IntPtr GetForegroundWindow();
+    internal static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

@@ -93,6 +93,7 @@ internal static class PluginSdkBridge
         // A plugin asking for the clipboard gets the same read the quick window's auto-fill does, rather
         // than opening the clipboard itself on whichever thread it happens to be running.
         PluginSdk.Services.ClipboardService.GetTextFunc = ReadClipboardText;
+        PluginSdk.Services.ClipboardService.SetTextAsyncFunc = ClipboardTextHelper.SetTextAsync;
 
         // Wire up the search query modification delegate for plugins
         PluginSdk.Services.SearchQueryService.ChangeQueryFunc = (query, requery) => System.Windows.Application.Current?.Dispatcher.Invoke(() =>

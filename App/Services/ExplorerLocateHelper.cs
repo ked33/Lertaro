@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using Lertaro.Core;
 using Lertaro.PluginSdk.Helpers;
@@ -29,10 +30,13 @@ internal static class ExplorerLocateHelper
             path = Path.TrimEndingDirectorySeparator(UserPathResolver.Expand(path));
             var fileManager = UserSettings.Load().DefaultFileManager;
 
-            if (fileManager.OpenFoldersInNewExplorerTabs && FileExecutor.TryLocateInNewExplorerTab(path, () => TryRevealAndActivate(path)))
+            // One polling budget across native tabs, shell-managed tabs and /select verification.
+            var deadline = Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency;
+            if (fileManager.OpenFoldersInNewExplorerTabs && FileExecutor.TryLocateInNewExplorerTab(path,
+                () => TryRevealAndActivate(path, deadline), stopAt: deadline - Stopwatch.Frequency))
                 return;
 
-            RevealWithShell(path);
+            RevealWithShell(path, deadline);
         }
         finally
         {
@@ -89,30 +93,104 @@ internal static class ExplorerLocateHelper
         }
     }
 
-    private static void RevealWithShell(string path)
+    private static void RevealWithShell(string path, long deadline)
     {
         // Open the parent normally so shell extensions such as QTTabBar can put it in an existing
         // window's new tab. Then select in that view without navigating it again. Direct /select
         // bypasses that folder-open interception and can force a separate Explorer window.
         var parent = ResolveContainingFolder(path);
-        if (!string.IsNullOrWhiteSpace(parent) && (File.Exists(path) || Directory.Exists(path))
+        var stopAt = deadline - Stopwatch.Frequency;
+        if (Stopwatch.GetTimestamp() < stopAt && !string.IsNullOrWhiteSpace(parent) && (File.Exists(path) || Directory.Exists(path))
             && ShellOpenHelper.TryOpenFolder(parent)
-            && ExplorerShellWindowsHelper.TrySelectInOpenedFolder(parent, Path.GetFileName(path)))
+            && TrySelectInOpenedFolder(parent, Path.GetFileName(path), stopAt, verifying: false))
             return;
 
-        if (TryRevealAndActivate(path)) return;
+        if (TryRevealAndActivate(path, deadline)) return;
 
         Logger.Log($"[FileExecutor] Locate failed for '{path}': the shell could not select the item in its parent folder.", LogLevel.Error);
         MessageBox.Show(string.Format(TranslationManager.Instance["Executor_LocateFailed"], path), TranslationManager.Instance["Service_Error"], MessageBoxButton.OK, MessageBoxImage.Error);
     }
 
-    private static bool TryRevealAndActivate(string path)
+    private static bool TryRevealAndActivate(string path, long deadline)
     {
         if (!ShellOpenHelper.TryRevealInFolder(path)) return false;
         var parent = ResolveContainingFolder(path);
-        // /select is also asynchronous. Once its view appears, select and activate the owning window.
+        // Explorer accepted /select. A late view must never trigger another launch.
         if (!string.IsNullOrWhiteSpace(parent))
-            ExplorerShellWindowsHelper.TrySelectInOpenedFolder(parent, Path.GetFileName(path));
+            TrySelectInOpenedFolder(parent, Path.GetFileName(path), VerificationDeadline(deadline, Stopwatch.GetTimestamp()), verifying: true);
         return true;
+    }
+
+    internal static long VerificationDeadline(long deadline, long now) => Math.Min(deadline, now + Stopwatch.Frequency);
+
+    private static bool TrySelectInOpenedFolder(string folder, string itemName, long stopAt, bool verifying)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var stage = "no-explorer-view";
+        Exception? lastError = null;
+        var delay = 50;
+        while (Stopwatch.GetTimestamp() < stopAt)
+        {
+            var foreground = ExplorerShellWindowsHelper.GetForegroundWindow();
+            // Give the foreground view a chance to finish navigating before considering a different
+            // Explorer window already showing this directory. QTTabBar may replace the view meanwhile.
+            var preferForeground = Stopwatch.GetElapsedTime(started).TotalMilliseconds < 150
+                && ExplorerShellWindowsHelper.IsExplorerWindow(foreground);
+            var selected = IntPtr.Zero;
+            bool Select(object window)
+            {
+                var hwnd = (IntPtr)((dynamic)window).HWND;
+                if ((preferForeground && hwnd != foreground) || !ExplorerShellWindowsHelper.IsExplorerWindow(hwnd))
+                    return false;
+
+                var activeTab = ExplorerShellWindowsHelper.GetActiveTabHandle(hwnd);
+                if (!TrySelectActiveView(window, activeTab, folder, itemName, out var step))
+                {
+                    if (stage != "item-not-ready") stage = step;
+                    return false;
+                }
+                selected = hwnd;
+                return true;
+            }
+
+            object? match = null;
+            try
+            {
+                match = ExplorerShellWindowsHelper.FindShellWindow(Select, ex => lastError = ex);
+                if (match != null)
+                {
+                    ExplorerShellWindowsHelper.ActivateExplorerWindow(selected);
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                lastError = ex;
+            }
+            finally
+            {
+                ExplorerShellWindowsHelper.ReleaseComObject(match);
+            }
+
+            var remaining = (int)Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), stopAt).TotalMilliseconds;
+            if (remaining <= 0) break;
+            Thread.Sleep(Math.Min(delay, remaining));
+            delay = Math.Min(delay * 2, 200);
+        }
+
+        var error = lastError == null ? "" : $" {lastError.GetType().Name} (0x{lastError.HResult:X8})";
+        var route = verifying ? "/select unconfirmed" : "trying /select";
+        Logger.Log($"[ExplorerLocateHelper] {route}: stage={stage} elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}{error}",
+            verifying ? LogLevel.Warn : LogLevel.Debug);
+        return false;
+    }
+
+    internal static bool TrySelectActiveView(object window, IntPtr activeTab, string folder, string itemName, out string stage)
+    {
+        // An Explorer without native tabs has one view per HWND, even when it is in the background.
+        stage = "tab-mismatch";
+        if (activeTab != IntPtr.Zero && (!ExplorerShellWindowsHelper.TryGetTabHandle(window, out var tab) || tab != activeTab))
+            return false;
+        return ExplorerShellWindowsHelper.TrySelectInFolder(window, folder, itemName, out stage);
     }
 }

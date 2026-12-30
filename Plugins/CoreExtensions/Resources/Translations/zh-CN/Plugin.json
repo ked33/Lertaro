@@ -47,6 +47,7 @@
   "Action_GroupName_Cmd": "快捷命令",
   "Action_LocateFolder": "文件定位",
   "Action_Cut": "剪切",
+  "Action_CopyTextFailed": "无法写入剪贴板，请重新复制。",
   "Action_CopyName": "复制名称",
   "Action_CopyPath": "复制路径至剪贴板",
   "Action_CopyQuotedPath": "复制路径至剪贴板（含引号）",

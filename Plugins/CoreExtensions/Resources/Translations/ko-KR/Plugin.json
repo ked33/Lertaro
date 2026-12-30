@@ -47,6 +47,7 @@
   "Action_OpenAdmin": "열기 (관리자)",
   "Action_LocateFolder": "파일 위치 찾기",
   "Action_Cut": "잘라내기",
+  "Action_CopyTextFailed": "클립보드에 쓸 수 없습니다. 다시 복사해 주세요.",
   "Action_CopyName": "이름 복사",
   "Action_CopyPath": "경로를 클립보드에 복사",
   "Action_CopyQuotedPath": "경로를 클립보드에 복사(따옴표 포함)",

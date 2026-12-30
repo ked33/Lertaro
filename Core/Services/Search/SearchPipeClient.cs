@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Pipes;
 using Lertaro.Core.Indexer.Usn;
 
@@ -12,18 +13,13 @@ namespace Lertaro.Core.Services.Search;
 /// </summary>
 internal sealed class SearchPipeClient
 {
-    private static async Task<NamedPipeClientStream> GetPipeAsync(CancellationToken token)
-    {
-        var pipe = await ServicePipe.ConnectAsync(2000, token).ConfigureAwait(false);
-        return pipe;
-    }
+    private const int ConnectTimeoutMs = 2000;
+    private const int ProbeTimeoutMs = 3000;
 
     public async Task<UsnIndexer.IndexerStatus> GetStatusAsync(CancellationToken token = default)
     {
-        var resp = await SendPipeCommandAsync(new SearchRequestMessage { Id = SearchRequestId.Status }, token).ConfigureAwait(false);
-        if (resp.Kind == PipeResponseKind.Status && resp.Status != null) return resp.Status;
-        if (resp.Kind == PipeResponseKind.Error) Logger.Log($"[SearchService] STATUS failed: {resp.Message}", LogLevel.Error);
-        return new UsnIndexer.IndexerStatus { State = "error" };
+        var (_, status) = await GetStatusForReadinessAsync(token).ConfigureAwait(false);
+        return status ?? new UsnIndexer.IndexerStatus { State = "error" };
     }
 
     internal async Task<(bool Connected, UsnIndexer.IndexerStatus? Status)> GetStatusForReadinessAsync(
@@ -74,15 +70,26 @@ internal sealed class SearchPipeClient
         if (resp.Kind == PipeResponseKind.Error) Logger.Log($"[SearchService] CLEAR_PATH_CACHES failed: {resp.Message}", LogLevel.Error);
     }
 
-    public Task<PipeResponse> SendPipeCommandAsync(SearchRequestMessage msg, CancellationToken token) =>
-        SendWithProbeRetryAsync(msg, SendPipeCommandOnceAsync, token);
+    public async Task<PipeResponse> SendPipeCommandAsync(SearchRequestMessage msg, CancellationToken token)
+    {
+        var response = await SendWithProbeRetryAsync(msg, SendPipeCommandOnceAsync, token).ConfigureAwait(false);
+        if (response.IsTransportError && msg.Id is SearchRequestId.Ping or SearchRequestId.Status)
+        {
+            // Log one exhausted probe, not a warning for each retry during startup or a restart.
+            var level = ServicePipeReadinessGate.Instance.IsColdStart(Environment.TickCount64) ? LogLevel.Debug : LogLevel.Warn;
+            if (Logger.IsEnabled(level))
+                Logger.Log($"[PipeClient] {msg.Id} failed: {response.Message} {ServicePipe.DescribeState()}", level);
+        }
+        return response;
+    }
 
     // Only idempotent health probes may be replayed. A connection alone is not readiness:
     // a stopping service can accept it and then close before writing even the response header.
     internal static async Task<PipeResponse> SendWithProbeRetryAsync(SearchRequestMessage msg,
         Func<SearchRequestMessage, CancellationToken, Task<PipeResponse>> send, CancellationToken token,
-        int probeTimeoutMs = 3000, int retryDelayMs = 200)
+        int probeTimeoutMs = ProbeTimeoutMs, int retryDelayMs = 200)
     {
+        var started = Stopwatch.GetTimestamp();
         var isProbe = msg.Id is SearchRequestId.Ping or SearchRequestId.Status;
         for (var attempt = 0; ; attempt++)
         {
@@ -100,29 +107,40 @@ internal sealed class SearchPipeClient
                     Message = $"Service probe timed out after {probeTimeoutMs}ms." };
             }
             token.ThrowIfCancellationRequested();
-            if (!isProbe || !response.IsTransportError || attempt >= 2) return response;
+            if (!isProbe || !response.IsTransportError) return response;
+            if (attempt >= 2)
+                return response with { Message = $"{response.Message} attempts={attempt + 1} elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}" };
             await Task.Delay(retryDelayMs, token).ConfigureAwait(false);
         }
     }
 
     private static async Task<PipeResponse> SendPipeCommandOnceAsync(SearchRequestMessage msg, CancellationToken token)
     {
+        var stage = "connect";
         try
         {
             var verboseLog = msg.Id != SearchRequestId.Search && msg.Id != SearchRequestId.SearchDir;
             if (verboseLog)
                 Logger.Log($"[PipeClient] Connecting to pipe for command: {msg.Id}...", LogLevel.Debug);
-            using var pipe = await ServicePipe.ConnectAsync(2000, token).ConfigureAwait(false);
+            using var pipe = await ServicePipe.ConnectAsync(ConnectTimeoutMs, token).ConfigureAwait(false);
+            stage = "write";
             if (verboseLog)
                 Logger.Log("[PipeClient] Connected. Writing command...", LogLevel.Debug);
             await SearchRequestBinarySerializer.WriteSearchRequestAsync(pipe, msg, token).ConfigureAwait(false);
             if (verboseLog)
                 Logger.Log("[PipeClient] Command written. Reading response...", LogLevel.Debug);
+            stage = "read";
             var resp = await PipeResponseBinarySerializer.ReadAsync(pipe, token).ConfigureAwait(false);
             ServicePipeReadinessGate.Instance.MarkConnected();
             if (verboseLog)
                 Logger.Log($"[PipeClient] Response received: {resp.Kind}.", LogLevel.Debug);
             return resp;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested && msg.Id is SearchRequestId.Ping or SearchRequestId.Status)
+        {
+            // The outer loop checks the caller's token before returning or retrying.
+            return new PipeResponse { Kind = PipeResponseKind.Error, IsTransportError = true,
+                Message = $"Service probe timed out after {ProbeTimeoutMs}ms (stage={stage})." };
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -130,16 +148,12 @@ internal sealed class SearchPipeClient
         }
         catch (Exception ex)
         {
-            // Warn, not Error: this fires routinely on a cold start (App connects before the Service has
-            // finished coming up) and is expected to self-heal via the caller's own retry -- callers that
-            // need to surface a persistent failure to the user already re-log at Error with more context.
-            // Inside the cold-start window it is Debug outright: a batch of these on every boot is
-            // noise, the callers' fallbacks answer meanwhile and nothing is actually broken.
-            var level = ServicePipeReadinessGate.Instance.IsColdStart(Environment.TickCount64)
-                ? LogLevel.Debug
-                : LogLevel.Warn;
-            Logger.Log($"[PipeClient] SendPipeCommand failed for {msg.Id}: {ex.Message}", level);
-            return new PipeResponse { Kind = PipeResponseKind.Error, Message = ex.Message, IsTransportError = true };
+            var detail = $"stage={stage} {ex.GetType().Name} (0x{ex.HResult:X8}): {ex.Message}";
+            var probe = msg.Id is SearchRequestId.Ping or SearchRequestId.Status;
+            var level = probe || ServicePipeReadinessGate.Instance.IsColdStart(Environment.TickCount64)
+                ? LogLevel.Debug : LogLevel.Warn;
+            Logger.Log($"[PipeClient] SendPipeCommand failed for {msg.Id}: {detail}", level);
+            return new PipeResponse { Kind = PipeResponseKind.Error, Message = probe ? detail : ex.Message, IsTransportError = true };
         }
     }
 
@@ -149,9 +163,25 @@ internal sealed class SearchPipeClient
 
     public static async Task SendSearchPipeCommandAsync(SearchRequestMessage msg, Action<SearchResult> onResult, CancellationToken token, Action? onNotIndexed = null)
     {
-        using var pipe = await GetPipeAsync(token).ConfigureAwait(false);
-        await SearchRequestBinarySerializer.WriteSearchRequestAsync(pipe, msg, token).ConfigureAwait(false);
+        var started = Stopwatch.GetTimestamp();
+        var stage = "connect";
+        try
+        {
+            using var pipe = await ServicePipe.ConnectAsync(ConnectTimeoutMs, token).ConfigureAwait(false);
+            stage = "write";
+            await SearchRequestBinarySerializer.WriteSearchRequestAsync(pipe, msg, token).ConfigureAwait(false);
+            stage = "read";
+            await ReadResultsAsync(pipe, msg, onResult, token, onNotIndexed).ConfigureAwait(false);
+        }
+        catch (TimeoutException ex)
+        {
+            throw new TimeoutException($"{ex.Message} stage={stage} elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0} {ServicePipe.DescribeState()}", ex);
+        }
+    }
 
+    private static async Task ReadResultsAsync(NamedPipeClientStream pipe, SearchRequestMessage msg,
+        Action<SearchResult> onResult, CancellationToken token, Action? onNotIndexed)
+    {
         // Read through a buffer, because SearchResponseBinarySerializer.ReadAsync reads a result's magic,
         // frame type, payload length and payload as four separate calls. Straight onto the pipe -- whose
         // own buffer is 4KB -- that is four syscalls per result and it dominated everything: measured
@@ -159,7 +189,7 @@ internal sealed class SearchPipeClient
         // buffer, 30us a result against 2.1. For a search returning every match on a drive that was
         // twenty seconds of the wall clock.
         //
-        // Reading ahead past the End frame is safe here specifically because GetPipeAsync hands back a
+        // Reading ahead past the End frame is safe here specifically because ServicePipe.ConnectAsync hands back a
         // brand new connection per request and it is disposed on the way out of this method -- nothing
         // else ever reads from it, so there are no following bytes to steal. Buffering only affects how
         // the bytes are fetched, never what they are, so a new client still talks to an old service.
