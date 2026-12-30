@@ -33,6 +33,19 @@ internal static class ArkeIpcClient
     internal static bool SendOpen(IntPtr arkeHwnd, string openRequestJson) =>
         ArkeProtocol.IsOkResponse(SendJson(arkeHwnd, openRequestJson));
 
+    // Global locate already runs on a shell STA. Give the receiving window permission to
+    // come forward and never repeat a request that may still be executing after a timeout.
+    internal static bool SendLocate(IntPtr hwnd, string request)
+    {
+        var pid = GetProcessId(hwnd);
+        if (pid == 0) return false;
+        AllowSetForegroundWindow(pid);
+        var reply = SendJsonCore(hwnd, request, out var pending);
+        if (!pending) return ArkeProtocol.IsOkResponse(reply);
+        Logger.Log("[Arke] Locate sent without a confirmed reply.", LogLevel.Warn);
+        return true;
+    }
+
     internal static bool IsArkeWindow(IntPtr hWnd)
     {
         if (hWnd == IntPtr.Zero) return false;
@@ -85,7 +98,7 @@ internal static class ArkeIpcClient
         if (arkeHwnd == IntPtr.Zero || string.IsNullOrEmpty(requestJson))
             return null;
 
-        return RunOnSta(() => SendJsonCore(arkeHwnd, requestJson), null);
+        return RunOnSta(() => SendJsonCore(arkeHwnd, requestJson, out _), null);
     }
 
     private static T RunOnSta<T>(Func<T> func, T fallback)
@@ -114,8 +127,9 @@ internal static class ArkeIpcClient
         return result;
     }
 
-    private static string? SendJsonCore(IntPtr arkeHwnd, string requestJson)
+    private static string? SendJsonCore(IntPtr arkeHwnd, string requestJson, out bool pending)
     {
+        pending = false;
         EnsureClassRegistered();
 
         var moduleHandle = GetModuleHandle(null);
@@ -145,9 +159,8 @@ internal static class ArkeIpcClient
                 // Deliberately omit SMTO_BLOCK: Arke answers synchronously via a nested WM_COPYDATA
                 // sent back to receiver on this thread while SendMessageTimeoutW is waiting.
                 var sent = SendMessageTimeoutW(
-                    arkeHwnd, WM_COPYDATA, receiver, ref cds, SMTO_ABORTIFHUNG, SendTimeoutMs, out _);
-                if (sent == IntPtr.Zero)
-                    return null;
+                    arkeHwnd, WM_COPYDATA, receiver, ref cds, SMTO_ABORTIFHUNG, SendTimeoutMs, out var handled);
+                pending = IsReplyPending(_capturedReply, sent != IntPtr.Zero, handled != IntPtr.Zero, Marshal.GetLastWin32Error());
             }
             finally
             {
@@ -160,6 +173,12 @@ internal static class ArkeIpcClient
         {
             DestroyWindow(receiver);
         }
+    }
+
+    internal static bool IsReplyPending(string? reply, bool sent, bool handled, int error)
+    {
+        const int ErrorTimeout = 1460;
+        return string.IsNullOrEmpty(reply) && (sent ? handled : error == ErrorTimeout);
     }
 
     private static void EnsureClassRegistered()
@@ -240,6 +259,10 @@ internal static class ArkeIpcClient
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AllowSetForegroundWindow(uint processId);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr SendMessageTimeoutW(

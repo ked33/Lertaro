@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.IO;
 using Lertaro.Core;
+using Lertaro.PluginSdk.Abstractions.Plugins.WindowAdapters;
 using Lertaro.PluginSdk.Helpers;
+using Lertaro.PluginSdk.Registries;
 using MessageBox = Lertaro.App.Views.Controls.Dialogs.CustomMessageBox;
 using MessageBoxButton = System.Windows.MessageBoxButton;
 using MessageBoxImage = System.Windows.MessageBoxImage;
@@ -30,6 +32,11 @@ internal static class ExplorerLocateHelper
             path = Path.TrimEndingDirectorySeparator(UserPathResolver.Expand(path));
             var fileManager = UserSettings.Load().DefaultFileManager;
 
+            // A native reveal includes the selection, for both the original item and a resolved
+            // shortcut target. Opening its parent first would lose that and poll for Explorer.
+            if (TryLocateWithAdapter(path, fileManager, InlineSearchAdapterRegistry.GetAdapters().OfType<IFolderLocateAdapter>()))
+                return;
+
             // One polling budget across native tabs, shell-managed tabs and /select verification.
             var deadline = Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency;
             if (fileManager.OpenFoldersInNewExplorerTabs && FileExecutor.TryLocateInNewExplorerTab(path,
@@ -42,6 +49,27 @@ internal static class ExplorerLocateHelper
         {
             LocateGate.Release();
         }
+    }
+
+    internal static bool TryLocateWithAdapter(string path, DefaultFileManagerSetting manager, IEnumerable<IFolderLocateAdapter> adapters)
+    {
+        if (manager.OpenFoldersInNewExplorerTabs || !Path.IsPathFullyQualified(path)
+            || string.IsNullOrEmpty(ResolveContainingFolder(path)))
+            return false;
+
+        var configured = manager.Enabled && !string.IsNullOrWhiteSpace(manager.Path) ? manager.Path : null;
+        foreach (var adapter in adapters)
+        {
+            try
+            {
+                if (adapter.TryLocateAsDefault(path, configured)) return true;
+            }
+            catch (Exception ex)
+            {
+                Logger.Log($"[ExplorerLocateHelper] {adapter.GetType().Name} failed: {ex.GetType().Name}", LogLevel.Warn);
+            }
+        }
+        return false;
     }
 
     // Trim a folder's trailing separator so its parent is returned, just as for a file.

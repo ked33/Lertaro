@@ -10,7 +10,7 @@ namespace Lertaro.Plugins.Arke;
 /// Inline-search and Quick Navigation integration for Arke (ArkeWindow).
 /// Reads active folders and drives navigation through Arke's v1 WM_COPYDATA JSON API.
 /// </summary>
-public sealed class ArkeInlineSearchAdapter : IQuickNavigationTabAdapter
+public sealed class ArkeInlineSearchAdapter : IQuickNavigationTabAdapter, IFolderLocateAdapter
 {
     public string Name => "Arke";
 
@@ -46,6 +46,9 @@ public sealed class ArkeInlineSearchAdapter : IQuickNavigationTabAdapter
 
     public bool LocateItem(IntPtr hwnd, string path) =>
         LocateItemCore(hwnd, path, ArkeIpcClient.SendOpen);
+
+    public bool TryLocateAsDefault(string path, string? configuredManager) =>
+        ArkeFolderLocator.TryLocate(path, configuredManager);
 
     public bool GetDockBounds(IntPtr hwnd, out AdapterRect rect) =>
         ArkeIpcClient.TryGetDockBounds(hwnd, out rect);

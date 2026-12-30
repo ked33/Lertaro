@@ -119,3 +119,11 @@ public interface IQuickNavigationTabAdapter : IInlineSearchAdapter
 {
     bool OpenQuickNavItem(IntPtr hwnd, string path, bool isDirectory, bool newTab);
 }
+
+/// <summary>Optional capability of an enabled file manager adapter for locating outside its own window.
+/// Called on a user App shell STA. Only handle requests for the configured manager (null means the
+/// system folder handler). Return false when the shell should take over.</summary>
+public interface IFolderLocateAdapter
+{
+    bool TryLocateAsDefault(string path, string? configuredManager);
+}

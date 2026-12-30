@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using Lertaro.App.Services;
+using Lertaro.Core;
+using Lertaro.PluginSdk.Abstractions.Plugins.WindowAdapters;
 using static Lertaro.App.Tests.Services.ExplorerShellWindowsHelperTests;
 
 namespace Lertaro.App.Tests.Services;
@@ -9,6 +11,58 @@ namespace Lertaro.App.Tests.Services;
 [TestClass]
 public sealed class ExplorerLocateHelperTests
 {
+    private sealed class Locator(bool accepted) : IFolderLocateAdapter
+    {
+        public string? Item { get; private set; }
+        public string? Manager { get; private set; }
+
+        public bool TryLocateAsDefault(string path, string? configuredManager)
+        {
+            Item = path;
+            Manager = configuredManager;
+            return accepted;
+        }
+    }
+
+    [TestMethod]
+    [DataRow(@"C:\Links\App.lnk", false)]
+    [DataRow(@"C:\Program Files\App\App.exe", true)]
+    [DataRow(@"C:\Data\Subfolder", true)]
+    public void NativeLocateForwardsTheRequestedItemAndStopsAfterAcceptance(string path, bool enabled)
+    {
+        var manager = new DefaultFileManagerSetting { Enabled = enabled, Path = @"C:\Tools\arke.exe" };
+        var first = new Locator(true);
+        var other = new Locator(true);
+        Assert.IsTrue(ExplorerLocateHelper.TryLocateWithAdapter(path, manager, [first, other]));
+        Assert.AreEqual(path, first.Item);
+        Assert.AreEqual(enabled ? manager.Path : null, first.Manager);
+        Assert.IsNull(other.Item);
+    }
+
+    [TestMethod]
+    [DataRow(@"C:\", false)]
+    [DataRow("shell:AppsFolder", false)]
+    [DataRow(@"relative\file", false)]
+    [DataRow(@"C:\Data\file", true)]
+    public void NativeLocateLeavesSpecialTargetsAndExplicitExplorerTabsToShell(string path, bool useExplorerTabs)
+    {
+        var adapter = new Locator(true);
+        var manager = new DefaultFileManagerSetting { OpenFoldersInNewExplorerTabs = useExplorerTabs };
+        Assert.IsFalse(ExplorerLocateHelper.TryLocateWithAdapter(path, manager, [adapter]));
+        Assert.IsNull(adapter.Item);
+    }
+
+    [TestMethod]
+    public void MissingOrDecliningAdaptersKeepShellFallback()
+    {
+        const string path = @"C:\Data\file.txt";
+        var manager = new DefaultFileManagerSetting { Enabled = true, Path = @"C:\Other\manager.exe" };
+        var adapter = new Locator(false);
+        Assert.IsFalse(ExplorerLocateHelper.TryLocateWithAdapter(path, manager, []));
+        Assert.IsFalse(ExplorerLocateHelper.TryLocateWithAdapter(path, manager, [adapter]));
+        Assert.AreEqual(manager.Path, adapter.Manager);
+    }
+
     [TestMethod]
     public void TrySelectActiveView_NoNativeTabs_MatchesOnlyTheRequestedParent()
     {
