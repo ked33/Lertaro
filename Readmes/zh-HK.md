@@ -45,6 +45,3 @@ Lertaro 是 **Listary** 和 **Everything** 的開源替代：一款基於 **.NET
 
 完整架構設計與外掛 SDK 詳見[開發手冊](https://lertaro.github.io/zh-HK/dev-guide/)。
 
-## 授權條款
-
-本專案基於 MIT License 開源。

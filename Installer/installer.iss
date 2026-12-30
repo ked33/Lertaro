@@ -50,7 +50,6 @@ AppUpdatesURL={#AppURL}
 DefaultDirName={commonpf64}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
-LicenseFile=..\LICENSE
 OutputDir=..\dist
 OutputBaseFilename=Lertaro-Setup{#ArchSuffix}
 SetupIconFile=..\App\logo.ico

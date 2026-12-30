@@ -112,6 +112,3 @@ cd Lertaro
 
 欢迎提交 [Issue](https://github.com/Lertaro/Lertaro/issues) 或 Pull Request。报告问题时请附版本号、Windows 版本与架构、安装方式、复现步骤和相关日志；开发前可查阅[维护文档](../dev-docs/README.md)。
 
-## 许可证
-
-[MIT License](../LICENSE)。

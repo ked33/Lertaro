@@ -3,7 +3,7 @@
 Reading rules ported from WinShun's tools/make_pinyin.py, with an output writer for this repo's
 pinyin.bin layout (read by PinyinEngine.cs). Keep the two in step when either changes.
 
-pinyin-data (https://github.com/mozillazg/pinyin-data, MIT licence, see tools/data/pinyin-data-LICENSE.txt)
+pinyin-data (https://github.com/mozillazg/pinyin-data)
 provides:
   pinyin.txt      every reading found in several dictionaries, most common first
   kTGHZ2013.txt   the readings of the 8105 characters in the 2013 standard

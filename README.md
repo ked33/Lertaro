@@ -115,6 +115,3 @@ Release packaging uses `make.bat` and additionally requires PowerShell 7, 64-bit
 
 [Issues](https://github.com/Lertaro/Lertaro/issues) and pull requests are welcome. Include the app version, Windows version and architecture, installation method, reproduction steps, and relevant logs when reporting a bug. See the [maintainer documentation](dev-docs/README.md) (Chinese) before contributing.
 
-## License
-
-[MIT License](LICENSE).

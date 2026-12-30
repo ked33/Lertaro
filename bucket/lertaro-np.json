@@ -2,7 +2,6 @@
     "version": "5.14.0",
     "description": "File search and productivity launcher for Windows.",
     "homepage": "https://github.com/Lertaro/Lertaro",
-    "license": "MIT",
     "notes": [
         "This package requires an administrator shell and 'scoop install --global lertaro/lertaro-np'.",
         "The official installer manages the application, Windows service, and .NET 10 Desktop Runtime in Program Files; Scoop tracks the package separately.",

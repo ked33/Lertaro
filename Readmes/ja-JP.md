@@ -45,6 +45,3 @@ Lertaro は **Listary** や **Everything** に代わるオープンソースの�
 
 詳細なアーキテクチャ設計とプラグイン SDK については[開発者マニュアル](https://lertaro.github.io/ja-JP/dev-guide/)をご参照ください。
 
-## ライセンス
-
-MIT License のもとで公開されています。

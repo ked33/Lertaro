@@ -52,7 +52,7 @@ const content = computed(() => {
       ],
 
       commTitle: '开源社区与参与贡献',
-      commSubtitle: 'Lertaro 采用开源协议发布，欢迎参与代码贡献、插件开发与问题反馈',
+      commSubtitle: '欢迎参与代码贡献、插件开发与问题反馈',
       commGithubTitle: 'GitHub 源码仓库',
       commGithubDesc: '查看项目源代码、Release 发行版与提交历史',
       commIssuesTitle: '提交反馈与建议',
@@ -108,7 +108,7 @@ const content = computed(() => {
       ],
 
       commTitle: '開源社群與參與貢獻',
-      commSubtitle: 'Lertaro 採用開源協議發布，歡迎參與程式碼貢獻、外掛開發與問題反饋',
+      commSubtitle: '歡迎參與程式碼貢獻、外掛開發與問題反饋',
       commGithubTitle: 'GitHub 原始碼倉庫',
       commGithubDesc: '查看專案原始碼、Release 發行版與提交歷程',
       commIssuesTitle: '提交反饋與建議',
