@@ -33,7 +33,7 @@ if (SpaceEntriesCommand.IsRequested(args))
     }
     catch (Exception ex)
     {
-        Console.Error.WriteLine($"[error] Could not read indexed space entries ({ex.GetType().Name}: {ex.Message}) -- is the Lertaro App running?");
+        Console.Error.WriteLine($"[error] Could not read indexed space entries ({ex.GetType().Name}: {ex.Message})");
         Environment.ExitCode = 1;
     }
     return;

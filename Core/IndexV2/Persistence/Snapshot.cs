@@ -114,7 +114,8 @@ public sealed unsafe class Snapshot : IDisposable
     // Cold sections -- paged in for result display, sorting, recency and USN maintenance.
     public ReadOnlySpan<UInt128> Ids => new(Section(SnapshotSection.Ids), Count);
     public ReadOnlySpan<long> Sizes => new(Section(SnapshotSection.Sizes), Count);
-    public ReadOnlySpan<long> RecursiveSizes => new(Section(SnapshotSection.RecursiveSizes), Count);
+    public ReadOnlySpan<long> RecursiveSizes => Meta.HasRecursiveSizes
+        ? new(Section(SnapshotSection.RecursiveSizes), Count) : [];
     public ReadOnlySpan<uint> CreationTimes => new(Section(SnapshotSection.CreationTimes), Count);
     public ReadOnlySpan<uint> LastWriteTimes => new(Section(SnapshotSection.LastWriteTimes), Count);
     public ReadOnlySpan<uint> LastAccessTimes => new(Section(SnapshotSection.LastAccessTimes), Count);
@@ -218,10 +219,12 @@ public sealed unsafe class Snapshot : IDisposable
         return found;
     }
 
+    internal ReadOnlySpan<int> OrphanRows => new(Section(SnapshotSection.OrphanRows), Meta.OrphanCount);
+
     // The true parent FRN stashed for a row whose parent wasn't indexed at build time.
     public bool TryGetOrphanParent(int row, out UInt128 parentFrn)
     {
-        var rows = new ReadOnlySpan<int>(Section(SnapshotSection.OrphanRows), Meta.OrphanCount);
+        var rows = OrphanRows;
         var frns = new ReadOnlySpan<UInt128>(Section(SnapshotSection.OrphanFrns), Meta.OrphanCount);
         int low = 0, high = rows.Length - 1;
         while (low <= high)

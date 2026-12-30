@@ -22,19 +22,20 @@ internal enum SnapshotSection
 internal static class SnapshotFormat
 {
     public const ulong Magic = 0x0000005844494C53; // "SLIDX\0\0\0" little-endian
-    // Snapshot changes requiring a rebuild:
+    // Snapshot layout history:
     // 10: recursive logical sizes for index-only space analysis.
     // 11: alias kind distinguishes strings from reading grids.
     // 12: grids reference a shared reading vocabulary by ID.
     // 13: live provider matching replaces stored grids; remove AliasEntryKinds, AliasReadings,
     //     and AliasReadingsLength.
     // 14: UniqueMasks include width-folded, NFC-normalized names so the prefilter admits equivalent queries.
-    // Older formats are rejected at open and rebuilt through UsnIndexerCacheExtensions.
-    public const int Version = 14;
+    // 15: omit recursive sizes. Keep the v14 offsets until the next ordinary rewrite.
+    public const int Version = 15;
     public const int SectionAlignment = 16;
 
     internal sealed class Meta
     {
+        public bool HasRecursiveSizes;
         public string SourceKey = string.Empty;
         // Fully-formed root prefix ("C:\", "\\server\share\", ...) -- stored, not derived, so UNC and
         // WSL sources round-trip without the reader guessing.
@@ -115,11 +116,13 @@ internal static class SnapshotFormat
     {
         if (reader.ReadUInt64() != Magic)
             throw new InvalidDataException("IndexV2 snapshot magic mismatch");
-        if (reader.ReadInt32() != Version)
+        var version = reader.ReadInt32();
+        if (version is not (14 or Version))
             throw new InvalidDataException("IndexV2 snapshot version mismatch");
 
         var meta = new Meta
         {
+            HasRecursiveSizes = version == 14,
             RowCount = reader.ReadInt32(),
             UniqueCount = reader.ReadInt32(),
             NameBlobLength = reader.ReadInt32(),
@@ -165,7 +168,7 @@ internal static class SnapshotFormat
             meta.NameBlobLength,           // NameBlob
             16L * meta.RowCount,           // Ids
             8L * meta.RowCount,            // Sizes
-            8L * meta.RowCount,            // RecursiveSizes
+            meta.HasRecursiveSizes ? 8L * meta.RowCount : 0, // RecursiveSizes (v14 only)
             4L * meta.RowCount,            // CreationTimes
             4L * meta.RowCount,            // LastWriteTimes
             4L * meta.RowCount,            // LastAccessTimes

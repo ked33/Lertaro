@@ -142,18 +142,37 @@
                 </Border>
                 <!-- ═══════════ 2. Main Content ═══════════ -->
                 <Grid Grid.Row="1">
-                    <space:SpaceAnalyzerView>
-                        <space:SpaceAnalyzerView.Style>
-                            <Style TargetType="space:SpaceAnalyzerView">
+                    <!-- Changing the setting unloads the analyzer. Typing only hides it. -->
+                    <Control Focusable="False">
+                        <Control.Style>
+                            <Style TargetType="Control">
                                 <Setter Property="Visibility" Value="Collapsed"/>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="Control">
+                                            <TextBlock Text="{Binding Source={x:Static services:TranslationManager.Instance}, Path=[Search_WelcomeTitle]}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       FontSize="16" Foreground="{DynamicResource TextSecondary2}"/>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
                                 <Style.Triggers>
                                     <DataTrigger Binding="{Binding ShowWelcomeHint}" Value="True">
                                         <Setter Property="Visibility" Value="Visible"/>
                                     </DataTrigger>
+                                    <DataTrigger Binding="{Binding SpaceAnalyzerEnabled}" Value="True">
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="Control">
+                                                    <space:SpaceAnalyzerView/>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </DataTrigger>
                                 </Style.Triggers>
                             </Style>
-                        </space:SpaceAnalyzerView.Style>
-                    </space:SpaceAnalyzerView>
+                        </Control.Style>
+                    </Control>
                     <Grid x:Name="SearchContentLayout">
                         <Grid.Style>
                             <Style TargetType="Grid">

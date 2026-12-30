@@ -91,6 +91,7 @@ internal static class SettingsSearchValues
         "General_SearchWindowWidth" => vm.MainWindow.Width,
         "General_SearchWindowHeight" => vm.MainWindow.Height,
         "General_SearchWindowDefaultDisplay" => DisplayText(vm.MainWindow.Display.DeviceName),
+        "General_SearchWindowSpaceAnalyzer" => vm.MainWindow.EnableSpaceAnalyzer,
         "General_SearchWindowSingleInstance" => vm.MainWindow.SingleInstance,
         "General_SearchWindowCloseOnRepeatHotkey" => vm.MainWindow.CloseOnRepeatHotkey,
         "General_SidebarGroupOrderTitle" => OrderText(vm.SidebarGroupOrder.Items),

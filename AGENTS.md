@@ -1,5 +1,11 @@
 # AI Agent Development and Collaboration Guidelines for C# Projects
 
+## 严禁本机编译（硬性要求）
+
+- 本仓库的编译和构建必须通过 GitHub Actions 执行。严禁在本机编译任何项目，包括依赖、测试项目和临时副本。
+- 本机仅做无需编译的静态检查。禁止在本机运行会直接或间接触发编译的命令，包括默认的 `dotnet build`、`dotnet test`、`dotnet publish` 和 `dotnet run`。与开发指南中的构建要求冲突时，以本条为准。
+- 推送前仔细检查变更。推送后按提交 SHA 核对 GitHub Actions 的构建、测试和产物状态。
+
 ## Ponytail, lazy senior dev mode
 
 Prefer the smallest correct solution and avoid unnecessary code.

@@ -225,6 +225,7 @@ public class MainWindowSettings
     public double Height { get; set; } = 480;
     public string? DefaultDisplay { get; set; }
     public bool SingleInstance { get; set; } = false;
+    public bool EnableSpaceAnalyzer { get; set; }
 
     /// <summary>
     /// What the global summon hotkey does while the full window already holds the foreground. Off (the

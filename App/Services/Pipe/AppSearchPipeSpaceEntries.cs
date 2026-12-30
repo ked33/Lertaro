@@ -1,6 +1,5 @@
 using System.IO;
 using Lertaro.Core;
-using Lertaro.Core.IndexV2.Space;
 using Lertaro.Core.Services.Search;
 using Lertaro.Core.Wire;
 
@@ -10,11 +9,18 @@ namespace Lertaro.App.Services.Pipe;
 internal static class AppSearchPipeSpaceEntries
 {
     public static async Task WriteAsync(SearchService searchService, string? directory, Stream pipe,
-        SpaceEntryFilters filters = SpaceEntryFilters.None)
+        bool enabled)
     {
+        if (!enabled)
+        {
+            await PipeResponseBinarySerializer.WriteErrorAsync(pipe,
+                "Disk Space Analyzer is disabled. Enable it in Settings > General > Full Search Window.").ConfigureAwait(false);
+            return;
+        }
+
         try
         {
-            var entries = await searchService.GetSpaceEntriesAsync(directory, default, filters).ConfigureAwait(false);
+            var entries = await searchService.GetSpaceEntriesAsync(directory).ConfigureAwait(false);
             await PipeResponseBinarySerializer.WriteSpaceEntriesAsync(pipe, entries).ConfigureAwait(false);
         }
         catch (Exception ex)

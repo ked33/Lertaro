@@ -121,7 +121,8 @@ public sealed class LiveIndexTests
         // directory, and Snapshot.Open also cannot open a directory. The old mapping has already been
         // disposed by then, so Compact must transition into a clear invalid state rather than leaving a
         // disposed Snapshot behind for later queries to dereference.
-        File.Delete(fixture.Path);
+        // A mapped file can be renamed even on Windows versions that refuse to delete it.
+        File.Move(fixture.Path, fixture.Path + ".mapped");
         Directory.CreateDirectory(fixture.Path);
 
         Assert.ThrowsExactly<ObjectDisposedException>(() => fixture.Index.Compact(fixture.Path, force: true));

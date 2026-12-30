@@ -108,6 +108,7 @@ public static class SettingsSearchIndex
         new("General_SearchWindowHeight", "General", vm => vm.General.SelectedTab = "SearchWindow", "TabSearchWindow/RowSearchWindowHeight", "General_SearchWindowTitle"),
         new("General_SearchWindowDefaultDisplay", "General", vm => vm.General.SelectedTab = "SearchWindow", "TabSearchWindow/RowSearchWindowDefaultDisplay", "General_SearchWindowTitle"),
         new("General_SearchWindowReset", "General", vm => vm.General.SelectedTab = "SearchWindow", "TabSearchWindow/RowSearchWindowReset", "General_SearchWindowTitle"),
+        new("General_SearchWindowSpaceAnalyzer", "General", vm => vm.General.SelectedTab = "SearchWindow", "TabSearchWindow/RowSearchWindowSpaceAnalyzer", "General_SearchWindowTitle"),
         new("General_SearchWindowSingleInstance", "General", vm => vm.General.SelectedTab = "SearchWindow", "TabSearchWindow/RowSearchWindowSingleInstance", "General_SearchWindowTitle"),
         new("General_SearchWindowCloseOnRepeatHotkey", "General", vm => vm.General.SelectedTab = "SearchWindow", "TabSearchWindow/RowSearchWindowCloseOnRepeatHotkey", "General_SearchWindowTitle"),
         new("General_SidebarGroupOrderTitle", "General", vm => vm.General.SelectedTab = "SearchWindow", "TabSearchWindow/RowSidebarGroupOrderList", "General_SearchWindowTitle"),

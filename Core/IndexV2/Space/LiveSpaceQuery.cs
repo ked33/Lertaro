@@ -44,6 +44,10 @@ internal static class LiveSpaceQuery
         var affected = BuildAffectedEntries(snapshot, delta, out var canonicalAddedLinks);
         if (key == RootCacheKey)
         {
+            // Orphans have no edge in ChildrenOf. Count them at the root even after an
+            // unrelated delta, without listing them as direct children of the drive.
+            if (!snapshot.OrphanRows.IsEmpty)
+                affected.Add(root);
             var rootEntry = CreateEntry(snapshot, delta, lookup, affected, canonicalAddedLinks, root, snapshot.SourceRoot,
                 IsDirectory(snapshot, delta, root));
             return new SpaceQueryResult(true, [rootEntry]);
@@ -89,8 +93,14 @@ internal static class LiveSpaceQuery
         if (!IsDirectory(snapshot, delta, entry))
             return IsCanonicalFileLink(snapshot, delta, canonicalAddedLinks, entry) ? Math.Max(0, GetRawSize(snapshot, delta, entry)) : 0;
         if (entry < snapshot.Count && !affected.Contains(entry))
-            return Math.Max(0, snapshot.RecursiveSizes[entry]);
+            return SnapshotSubtreeSize.Get(snapshot, entry);
         var total = 0L;
+        if (entry < snapshot.Count && snapshot.Ids[entry] == snapshot.RootId)
+        {
+            foreach (var row in snapshot.OrphanRows)
+                if (!delta.IsSuperseded(row))
+                    total = SaturatingAdd(total, GetRecursiveSize(snapshot, delta, lookup, affected, canonicalAddedLinks, row, depth + 1));
+        }
         foreach (var child in CollectChildren(snapshot, delta, lookup, entry))
             total = SaturatingAdd(total, GetRecursiveSize(snapshot, delta, lookup, affected, canonicalAddedLinks, child, depth + 1));
         return total;

@@ -28,6 +28,7 @@ internal static class OpenSearchWindowRefresher
             session?.Reconcile();
             if (window.DataContext is SearchViewModel full)
             {
+                full.SpaceAnalyzerEnabled = Core.UserSettings.Load().MainWindow.EnableSpaceAnalyzer;
                 full.RebuildSidebarFilters(refreshResults: !hadFilter);
                 if (hadFilter) full.ApplyFilterShortcut(session?.Active);
             }

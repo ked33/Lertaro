@@ -420,6 +420,13 @@ public class SearchViewModel : ViewModelBase, IDisposable
 
     private void RenderFinal(List<AppSearchResult> finalResults) => _resultRenderer.Render(finalResults);
 
+    private bool _spaceAnalyzerEnabled = Core.UserSettings.Load().MainWindow.EnableSpaceAnalyzer;
+    public bool SpaceAnalyzerEnabled
+    {
+        get => _spaceAnalyzerEnabled;
+        internal set => SetProperty(ref _spaceAnalyzerEnabled, value);
+    }
+
     private bool _isActionsMode;
     public bool IsActionsMode
     {

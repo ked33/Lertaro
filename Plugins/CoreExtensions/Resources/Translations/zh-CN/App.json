@@ -526,6 +526,8 @@
   "General_SearchWindowWidth": "窗口宽度 (像素)",
   "General_SearchWindowHeight": "窗口高度 (像素)",
   "General_SearchWindowReset": "重置搜索窗口设置",
+  "General_SearchWindowSpaceAnalyzer": "启用磁盘空间分析",
+  "General_SearchWindowSpaceAnalyzerHint": "在完整搜索窗口的搜索框为空时显示磁盘占用，并允许使用 lff --space-entries 查询目录大小。",
   "General_SearchWindowSingleInstance": "仅允许一个完整搜索窗口",
   "General_SearchWindowSingleInstanceHint": "启用后，再次打开完整搜索窗口会激活现有窗口，而不会创建新窗口。",
   "General_SearchWindowCloseOnRepeatHotkey": "再次按下快捷键时关闭完整窗口",

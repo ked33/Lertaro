@@ -526,6 +526,8 @@
   "General_SearchWindowWidth": "Ancho de la Ventana (px)",
   "General_SearchWindowHeight": "Alto de la Ventana (px)",
   "General_SearchWindowReset": "Restablecer Configuración de la Ventana de Búsqueda",
+  "General_SearchWindowSpaceAnalyzer": "Activar el analizador de espacio en disco",
+  "General_SearchWindowSpaceAnalyzerHint": "Muestra el uso del disco cuando el cuadro de búsqueda de la ventana completa está vacío y permite consultar el tamaño de las carpetas con lff --space-entries.",
   "General_SearchWindowSingleInstance": "Permitir solo una ventana de búsqueda completa",
   "General_SearchWindowSingleInstanceHint": "Al activarlo, volver a abrir la ventana de búsqueda completa activará la ventana existente en lugar de crear otra.",
   "General_SearchWindowCloseOnRepeatHotkey": "Cerrar la ventana completa al pulsar de nuevo el atajo",

@@ -526,6 +526,8 @@
   "General_SearchWindowWidth": "Window Width (px)",
   "General_SearchWindowHeight": "Window Height (px)",
   "General_SearchWindowReset": "Reset Search Window Settings",
+  "General_SearchWindowSpaceAnalyzer": "Enable Disk Space Analyzer",
+  "General_SearchWindowSpaceAnalyzerHint": "Show disk usage when the full search window has an empty search box and allow lff --space-entries to query folder sizes.",
   "General_SearchWindowSingleInstance": "Only allow one full search window",
   "General_SearchWindowSingleInstanceHint": "When enabled, opening the full search window again activates the existing window instead of creating another one.",
   "General_SearchWindowCloseOnRepeatHotkey": "Close the full window when the hotkey is pressed again",

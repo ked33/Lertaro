@@ -118,13 +118,58 @@ public sealed class SnapshotWriterTests
         Assert.ThrowsExactly<InvalidDataException>(() => Snapshot.Open(path));
     }
 
-    // The grid's two columns came off in v13, so a file that does not declare v13 has to be refused
-    // before a single byte is read as a column: the section table no longer carries the entries whose
-    // lengths the old header stated, so reading on would map every section after AliasProviderIds to the
-    // wrong offset -- a silently misindexed drive rather than a catchable exception. This is the gate the
-    // forced rebuild leans on, and it is the only thing standing between an old .idx and a corrupt one.
     [TestMethod]
-    public void Open_OlderSnapshotVersion_ThrowsInvalidDataException()
+    public void Write_OmitsRecursiveSizeColumn_AndOpenReadsBothLayouts()
+    {
+        using var dir = new TempDirectory();
+        var path = Path.Combine(dir.Path, "sizes.idx");
+        var store = BuildStore(fileCount: 0);
+        store.Records.Add(new FileRecord(2, 1, "docs", FileRecordFlags.Directory));
+        store.Records.Add(new FileRecord(3, 2, "note.txt", FileRecordFlags.None, 73, 11, 22, 33));
+        SnapshotWriter.Write(store, path);
+
+        var bytes = File.ReadAllBytes(path);
+        Assert.AreEqual(15, BitConverter.ToInt32(bytes, sizeof(ulong)));
+        int column;
+        using (var current = Snapshot.Open(path))
+        {
+            var offsets = SnapshotFormat.ComputeSectionOffsets(current.Meta, out var length);
+            column = checked((int)offsets[(int)SnapshotSection.CreationTimes]);
+            Assert.AreEqual(SnapshotFormat.Align(offsets[(int)SnapshotSection.Sizes] + 3 * sizeof(long)), (long)column);
+            Assert.AreEqual(length, bytes.LongLength);
+            Assert.IsTrue(current.RecursiveSizes.IsEmpty);
+            Assert.AreEqual(11u, current.CreationTimes[2]);
+        }
+
+        // Recreate the v14 layout with three real Int64 totals and eight bytes of alignment
+        // padding between the logical sizes and the timestamps.
+        using (var writer = new BinaryWriter(File.Create(path)))
+        {
+            writer.Write(bytes, 0, sizeof(ulong));
+            writer.Write(14);
+            writer.Write(bytes, 12, column - 12);
+            writer.Write(73L);
+            writer.Write(73L);
+            writer.Write(73L);
+            writer.Write(0L);
+            writer.Write(bytes, column, bytes.Length - column);
+        }
+
+        using var legacy = Snapshot.Open(path);
+        Assert.AreEqual(73L, legacy.RecursiveSizes[1]);
+        Assert.AreEqual(73L, legacy.Sizes[2]);
+        Assert.AreEqual(11u, legacy.CreationTimes[2]);
+        Assert.AreEqual(22u, legacy.LastWriteTimes[2]);
+        Assert.AreEqual(33u, legacy.LastAccessTimes[2]);
+        Assert.AreEqual(2, legacy.ChildrenOf(1)[0]);
+        Assert.AreEqual("note.txt", legacy.GetName(2));
+        Assert.IsTrue(legacy.IsUniqueAscii((int)legacy.NameIds[2]));
+    }
+
+    [TestMethod]
+    [DataRow(13)]
+    [DataRow(SnapshotFormat.Version + 1)]
+    public void Open_UnsupportedSnapshotVersion_ThrowsInvalidDataException(int version)
     {
         using var dir = new TempDirectory();
         var path = Path.Combine(dir.Path, "older-version.idx");
@@ -133,7 +178,7 @@ public sealed class SnapshotWriterTests
         using (var stream = new FileStream(path, FileMode.Open, FileAccess.Write))
         {
             stream.Position = sizeof(ulong); // the version int, right after Magic
-            stream.Write(BitConverter.GetBytes(SnapshotFormat.Version - 1));
+            stream.Write(BitConverter.GetBytes(version));
         }
 
         Assert.ThrowsExactly<InvalidDataException>(() => Snapshot.Open(path));

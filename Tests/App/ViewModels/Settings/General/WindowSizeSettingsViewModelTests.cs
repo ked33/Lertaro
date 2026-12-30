@@ -25,6 +25,27 @@ public sealed class MainWindowSettingsViewModelTests
     }
 
     [TestMethod]
+    public void SpaceAnalyzer_DefaultsOffAndOnlyChangesOnSave()
+    {
+        Assert.IsFalse(new UserSettings().MainWindow.EnableSpaceAnalyzer);
+        var settings = UserSettingsPersistence.TryParse("""{"MainWindow":{"SingleInstance":true}}""");
+        Assert.IsNotNull(settings);
+        var vm = new MainWindowSettingsViewModel(settings);
+        Assert.IsFalse(vm.EnableSpaceAnalyzer);
+        vm.EnableSpaceAnalyzer = true;
+        vm.ResetCommand.Execute(null);
+        Assert.IsFalse(settings.MainWindow.EnableSpaceAnalyzer);
+        vm.Save();
+
+        var saved = new MainWindowSettingsViewModel(settings);
+        Assert.IsTrue(saved.EnableSpaceAnalyzer);
+        saved.EnableSpaceAnalyzer = false;
+        Assert.IsTrue(settings.MainWindow.EnableSpaceAnalyzer);
+        saved.Save();
+        Assert.IsFalse(settings.MainWindow.EnableSpaceAnalyzer);
+    }
+
+    [TestMethod]
     public void CloseOnRepeatHotkey_DefaultsOff() =>
         // Off has to stay the default: it is the cycling behaviour existing users already have, so an
         // upgrade must not silently start closing their full window instead.

@@ -71,7 +71,8 @@ public sealed class LiveSpaceQueryTests
     public void GetEntries_DoesNotReopenSnapshotFile(bool checkPermissions)
     {
         using var fixture = BuildSample();
-        File.Delete(fixture.Path);
+        // A mapped file can be renamed even on Windows versions that refuse to delete it.
+        File.Move(fixture.Path, fixture.Path + ".mapped");
         fixture.Index.Mutate((_, delta) =>
             delta.Upsert(6, 2, "live-only.bin", FileRecordFlags.None, 700, 0, 0, 0));
 
@@ -293,6 +294,23 @@ public sealed class LiveSpaceQueryTests
         CollectionAssert.AreEqual(new[] { "App" }, directories.Select(entry => entry.Name).ToArray());
         CollectionAssert.AreEqual(new[] { "App", "readme.md" }, everything.Select(entry => entry.Name).ToArray());
         CollectionAssert.AreEqual(new[] { "App" }, directoriesAgain.Select(entry => entry.Name).ToArray());
+    }
+
+    [TestMethod]
+    public void GetEntries_RootIncludesOrphanSubtreesBeforeAndAfterAnUpdate()
+    {
+        using var fixture = LiveIndexFixture.Build("C", [
+            LiveIndexFixture.Root(),
+            new FileRecord(2, 999, "orphan", FileRecordFlags.Directory),
+            new FileRecord(3, 2, "child", FileRecordFlags.None, 42),
+            new FileRecord(4, 1, "other", FileRecordFlags.None, 5)
+        ]);
+
+        Assert.AreEqual(47L, LiveSpaceQuery.GetEntries(fixture.Index, null).Entries.Single().Size);
+        fixture.Index.Mutate((_, delta) => delta.Remove(4));
+        Assert.AreEqual(42L, LiveSpaceQuery.GetEntries(fixture.Index, null).Entries.Single().Size);
+        fixture.Index.Mutate((_, delta) => delta.Remove(3));
+        Assert.AreEqual(0L, LiveSpaceQuery.GetEntries(fixture.Index, null).Entries.Single().Size);
     }
 
     private static LiveIndexFixture BuildSample() => LiveIndexFixture.Build("C", new[]

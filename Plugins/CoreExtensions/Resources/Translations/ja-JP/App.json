@@ -526,6 +526,8 @@
   "General_SearchWindowWidth": "ウィンドウ幅（px）",
   "General_SearchWindowHeight": "ウィンドウ高さ（px）",
   "General_SearchWindowReset": "検索ウィンドウの設定をリセット",
+  "General_SearchWindowSpaceAnalyzer": "ディスク容量分析を有効にする",
+  "General_SearchWindowSpaceAnalyzerHint": "フル検索ウィンドウの検索欄が空のときにディスク使用量を表示し、lff --space-entries でフォルダーのサイズを取得できるようにします。",
   "General_SearchWindowSingleInstance": "フル検索ウィンドウを 1 つだけ許可する",
   "General_SearchWindowSingleInstanceHint": "有効にすると、フル検索ウィンドウを再度開いたとき、新しいウィンドウではなく既存のウィンドウをアクティブにします。",
   "General_SearchWindowCloseOnRepeatHotkey": "ショートカットの再入力でフルウィンドウを閉じる",

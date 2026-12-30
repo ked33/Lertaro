@@ -526,6 +526,8 @@
   "General_SearchWindowWidth": "視窗寬度 (畫素)",
   "General_SearchWindowHeight": "視窗高度 (畫素)",
   "General_SearchWindowReset": "重置搜尋視窗設定",
+  "General_SearchWindowSpaceAnalyzer": "啟用磁碟空間分析",
+  "General_SearchWindowSpaceAnalyzerHint": "在完整搜尋視窗的搜尋框為空時顯示磁碟用量，並允許使用 lff --space-entries 查詢目錄大小。",
   "General_SearchWindowSingleInstance": "僅允許一個完整搜尋視窗",
   "General_SearchWindowSingleInstanceHint": "啟用後，再次開啟完整搜尋視窗會啟用現有視窗，而不會建立新視窗。",
   "General_SearchWindowCloseOnRepeatHotkey": "再次按下快速鍵時關閉完整視窗",

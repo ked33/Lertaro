@@ -73,6 +73,30 @@ public sealed class SearchViewModelTests
     }
 
     [TestMethod]
+    public void SpaceAnalyzer_TogglesNotifyOpenWindowsWithoutChangingWelcomeVisibility()
+    {
+        using var vm = new SearchViewModel { SpaceAnalyzerEnabled = false };
+        var changes = new List<bool>();
+        vm.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(vm.SpaceAnalyzerEnabled))
+                changes.Add(vm.SpaceAnalyzerEnabled);
+        };
+
+        Assert.IsTrue(vm.ShowWelcomeHint);
+        vm.SpaceAnalyzerEnabled = true;
+        Assert.IsTrue(vm.ShowWelcomeHint);
+        vm.IsActionsMode = true;
+        vm.SpaceAnalyzerEnabled = false;
+        Assert.IsFalse(vm.ShowWelcomeHint);
+        vm.SpaceAnalyzerEnabled = true;
+        Assert.IsFalse(vm.ShowWelcomeHint);
+        vm.IsActionsMode = false;
+        Assert.IsTrue(vm.ShowWelcomeHint);
+        CollectionAssert.AreEqual(new[] { true, false, true }, changes);
+    }
+
+    [TestMethod]
     public void ClearQuery_EndsSearchStateAndClearsResults()
     {
         using var vm = new SearchViewModel();
