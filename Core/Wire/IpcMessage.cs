@@ -73,7 +73,8 @@ public enum IpcMessageId : byte
     RearmHooks = 48,
     RecentFolderVisited = 49,
     // Matching activation generation and focused HWND (zero cancels).
-    CompleteSearchActivation = 50
+    CompleteSearchActivation = 50,
+    SetQuickNavigationActive = 51
 }
 
 public struct IpcMessage

@@ -1,5 +1,6 @@
 using Application = System.Windows.Application;
 using Lertaro.App.Helpers;
+using Lertaro.App.Services.ShellMenu.QuickNav;
 using Lertaro.App.Views.InlineSearchWindow.Helpers;
 
 namespace Lertaro.App.Services;
@@ -31,6 +32,8 @@ internal sealed class InlineSearchKeyboardEventRouter
     {
         _keyboardHook.OnCharacterTyped += ch => Application.Current.Dispatcher.BeginInvoke(new Action(() =>
             {
+                // Input already in the pipe or dispatcher queue can outlive the focus handoff.
+                if (QuickNavigationMenu.IsActive) return;
                 var window = _getWindow();
                 if (window != null && window.MenuPresenter.IsInActionsMode)
                 {
@@ -44,6 +47,7 @@ internal sealed class InlineSearchKeyboardEventRouter
 
         _keyboardHook.OnBackspacePressed += () => Application.Current.Dispatcher.BeginInvoke(new Action(() =>
             {
+                if (QuickNavigationMenu.IsActive) return;
                 var window = _getWindow();
                 if (window != null && window.MenuPresenter.IsInActionsMode)
                 {

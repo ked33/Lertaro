@@ -12,6 +12,7 @@ using WindowInteropHelper = System.Windows.Interop.WindowInteropHelper;
 using Lertaro.App.Services.Plugin;
 using Lertaro.App.Services.ShellMenu.ActionFlyout;
 using Lertaro.App.Views.QuickSearchWindow.Helpers;
+using Lertaro.Core.Wire;
 namespace Lertaro.App.Services.ShellMenu.QuickNav;
 
 public static class QuickNavigationMenu
@@ -21,6 +22,15 @@ public static class QuickNavigationMenu
     private static QuickNavigationProviderSession? _session;
     private static QuickNavigationSurface? _activeContextMenu;
     private static QuickNavigationSurface? _spare;
+
+    internal static bool IsActive => _activeContextMenu != null;
+
+    private static void SetActiveMenu(QuickNavigationSurface? menu)
+    {
+        if (ReferenceEquals(_activeContextMenu, menu)) return;
+        _activeContextMenu = menu;
+        App.HookClient?.SendMessage(new IpcMessage { Id = IpcMessageId.SetQuickNavigationActive, BoolVal = IsActive });
+    }
 
     // Build the parked menu without activating it or asking providers for data.
     internal static async void Prewarm()
@@ -138,6 +148,8 @@ public static class QuickNavigationMenu
             // the helper owns the foreground and deferred rows use session identity alone.
             if (menu.Items.Count == 0 || !Current() || isCurrentTrigger?.Invoke() == false) return;
             if (fromMiddleClick) menu.Tag = new System.Drawing.Point(mouseX, mouseY);
+            // Acquire can show the helper while the file manager still owns the keyboard.
+            SetActiveMenu(menu);
             ShowMenu(menu, mouseX, mouseY, session);
         }
         catch (Exception ex)
@@ -146,8 +158,9 @@ public static class QuickNavigationMenu
         }
         finally
         {
-            if (Current() && _activeContextMenu == null)
+            if (Current() && _activeContextMenu?.IsOpen != true)
             {
+                SetActiveMenu(null);
                 _session = null;
                 _ = session.CloseAsync();
                 // A late host change can invalidate the trigger after rows were bound.
@@ -167,7 +180,7 @@ public static class QuickNavigationMenu
         hookClient.OnOpenedFoldersCaptured += handler;
         try
         {
-            hookClient.SendMessage(new Core.Wire.IpcMessage { Id = Core.Wire.IpcMessageId.RequestOpenedFolders });
+            hookClient.SendMessage(new IpcMessage { Id = IpcMessageId.RequestOpenedFolders });
             return await completion.Task.WaitAsync(TimeSpan.FromMilliseconds(2100), closed).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (closed.IsCancellationRequested) { return []; }
@@ -216,7 +229,7 @@ public static class QuickNavigationMenu
             contextMenu.Closed -= Closed;
             if (hook != null) hook.OnMouseClick -= Outside;
             if (!ReferenceEquals(_session, session)) return;
-            _activeContextMenu = null;
+            SetActiveMenu(null);
             _session = null;
             _ = session.CloseAsync();
             // A pending right-click flyout still references its owner and selection.
@@ -229,7 +242,6 @@ public static class QuickNavigationMenu
 
         if (hook != null) hook.OnMouseClick += Outside;
         contextMenu.Closed += Closed;
-        _activeContextMenu = contextMenu;
         try
         {
             if (!helperWin.IsActive) helperWin.Activate();

@@ -50,6 +50,7 @@ public class KeyboardHookService : IDisposable
     internal SearchActivationInputBuffer ActivationInput { get; } = new(SearchActivationInputNative.Send);
 
     public bool IsQuickSearchWindowVisible { get; set; }
+    internal Func<bool> SuppressInlineSearch { get; init; } = static () => false;
     public bool IsInlineSearchVisible { get; set; }
 
     // "The inline window is on screen", which stays true after IsInlineSearchVisible is cleared by the

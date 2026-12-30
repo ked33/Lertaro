@@ -61,6 +61,8 @@ public sealed class HookProcess : IDisposable
     private volatile bool _stopRequested;
     private volatile uint _appProcessId;
     private volatile bool _appConnected;
+    // The App can replay window state on the pipe before the keyboard hook is installed.
+    internal volatile bool IsQuickNavigationActive;
     private int _watchedAppPid;
     private bool _isHotkeysDisabledTemporarily;
     // Written by the keyboard hook thread, read by the tracker thread; the window message between them is the
@@ -286,6 +288,7 @@ public sealed class HookProcess : IDisposable
         _ipcServer.OnDisconnected += () =>
         {
             _appConnected = false;
+            IsQuickNavigationActive = false;
             // Whatever the window state was, the window it described is no longer answering: these flags
             // are what the hook uses to decide which keystrokes to swallow, and only the App clears them.
             // A crash with the inline window open used to leave the hook suppressing Escape and the arrows
@@ -417,7 +420,10 @@ public sealed class HookProcess : IDisposable
 
         try
         {
-            _keyboardHook = new KeyboardHookService(_explorerTracker);
+            _keyboardHook = new KeyboardHookService(_explorerTracker)
+            {
+                SuppressInlineSearch = () => IsQuickNavigationActive
+            };
             _keyboardHook.AppProcessId = _appProcessId;
             _keyboardHook.IsHotkeysDisabledTemporarily = _isHotkeysDisabledTemporarily;
             _keyboardHook.OnQuickPanelHotkey += () =>

@@ -84,6 +84,9 @@ public sealed class HookCommandHandler
                 case IpcMessageId.SetQuickSearchVisible:
                     _process.KeyboardHook?.IsQuickSearchWindowVisible = msg.BoolVal;
                     break;
+                case IpcMessageId.SetQuickNavigationActive:
+                    _process.IsQuickNavigationActive = msg.BoolVal;
+                    break;
                 case IpcMessageId.SetInlineSearchVisible:
                     _process.KeyboardHook?.IsInlineSearchVisible = msg.BoolVal;
                     break;

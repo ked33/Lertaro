@@ -31,6 +31,25 @@ public sealed class PipeRequestBinarySerializerTests
     }
 
     [TestMethod]
+    public async Task QuickNavigation_OpenAndClosePreserveStateInOrder()
+    {
+        using var stream = new MemoryStream();
+        await PipeRequestBinarySerializer.WriteMessageAsync(stream,
+            new IpcMessage { Id = IpcMessageId.SetQuickNavigationActive, BoolVal = true });
+        await PipeRequestBinarySerializer.WriteMessageAsync(stream,
+            new IpcMessage { Id = IpcMessageId.SetQuickNavigationActive, BoolVal = false });
+        stream.Position = 0;
+
+        var open = await PipeRequestBinarySerializer.ReadMessageAsync(stream);
+        var close = await PipeRequestBinarySerializer.ReadMessageAsync(stream);
+        Assert.AreEqual(IpcMessageId.SetQuickNavigationActive, open.Id);
+        Assert.IsTrue(open.BoolVal);
+        Assert.AreEqual(IpcMessageId.SetQuickNavigationActive, close.Id);
+        Assert.IsFalse(close.BoolVal);
+        Assert.AreEqual(stream.Length, stream.Position);
+    }
+
+    [TestMethod]
     public async Task WriteMessageAsync_MessageWithHwndAndString_RoundTripsAllFields()
     {
         using var stream = new MemoryStream();

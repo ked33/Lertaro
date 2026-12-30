@@ -142,6 +142,7 @@ public sealed class HookIpcClient : IDisposable
         IpcMessageId.SetAppProcessId,
         IpcMessageId.SetHotkeysDisabled,
         IpcMessageId.SetQuickSearchVisible,
+        IpcMessageId.SetQuickNavigationActive,
         IpcMessageId.SetInlineSearchVisible,
         IpcMessageId.SetInlineWindowOnScreen,
     ];
@@ -159,19 +160,20 @@ public sealed class HookIpcClient : IDisposable
 
             try
             {
+                // Remember the latest state even if the pipe breaks during the write.
+                var sticky = StickyStates.Contains(msg.Id);
+                if (sticky) _pendingState[msg.Id] = msg;
+
                 if (_cmdPipe is { IsConnected: true } cmdPipe)
                 {
                     await PipeRequestBinarySerializer.WriteMessageAsync(cmdPipe, msg, timeout.Token).ConfigureAwait(false);
                     sent = true;
                 }
-
-                if (StickyStates.Contains(msg.Id))
+                else if (sticky)
                 {
-                    _pendingState[msg.Id] = msg;
-                    if (!sent)
-                        Logger.Log($"[HookIpcClient] {msg.Id} could not reach the hook; re-sent on connect.", LogLevel.Debug);
+                    Logger.Log($"[HookIpcClient] {msg.Id} could not reach the hook; re-sent on connect.", LogLevel.Debug);
                 }
-                else if (!sent)
+                else
                 {
                     // Warn, not Debug: this drops a command the user just asked for (a dialog navigation, a
                     // focus hand-off) with no reply channel to report it, so the line is the only evidence

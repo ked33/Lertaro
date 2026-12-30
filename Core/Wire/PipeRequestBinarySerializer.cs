@@ -77,6 +77,7 @@ public static class PipeRequestBinarySerializer
                 break;
 
             case IpcMessageId.SetQuickSearchVisible:
+            case IpcMessageId.SetQuickNavigationActive:
             case IpcMessageId.SetInlineSearchVisible:
             case IpcMessageId.SetInlineWindowOnScreen:
             case IpcMessageId.SetHotkeysDisabled:
@@ -216,6 +217,7 @@ public static class PipeRequestBinarySerializer
                 break;
 
             case IpcMessageId.SetQuickSearchVisible:
+            case IpcMessageId.SetQuickNavigationActive:
             case IpcMessageId.SetInlineSearchVisible:
             case IpcMessageId.SetInlineWindowOnScreen:
             case IpcMessageId.SetHotkeysDisabled:

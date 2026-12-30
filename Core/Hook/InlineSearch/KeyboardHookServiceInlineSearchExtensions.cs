@@ -12,6 +12,10 @@ internal static class KeyboardHookServiceInlineSearchExtensions
         // Keep automation text out of inline search while allowing injected global shortcuts.
         if ((hookStruct.flags & KeyboardNativeMethods.LLKHF_INJECTED) != 0) return false;
 
+        // Quick Navigation belongs to the App, outside the host's menu loop and UIA tree.
+        // Leave its shortcuts and navigation keys alone even if the inline card was forwarding keys.
+        if (service.SuppressInlineSearch()) return false;
+
         var targetFocus = fgHwnd;
         var threadId = KeyboardNativeMethods.GetWindowThreadProcessId(fgHwnd, out var fgPid);
         var guiInfo = new KeyboardNativeMethods.GUITHREADINFO
@@ -101,7 +105,8 @@ internal static class KeyboardHookServiceInlineSearchExtensions
                 // the read itself happens on the poller's thread.
                 service._explorerTracker.RequestHostPathRead();
             }
-            return service.HandleInlineSearchTriggerKey(vkCode, hookStruct, fgHwnd);
+            // The menu can open while UI Automation or a host adapter is answering.
+            return !service.SuppressInlineSearch() && service.HandleInlineSearchTriggerKey(vkCode, hookStruct, fgHwnd);
         }
         return false;
     }
