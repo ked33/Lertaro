@@ -44,12 +44,8 @@ public sealed class LiveIndexTests
         Assert.Contains("later.txt", fixture.Index.ToStore().Records.Select(r => r.Name));
     }
 
-    // Regression coverage for the orphaned/stuck .bak file: Compact() used to keep the OLD snapshot's
-    // memory mapping open through the whole write-then-replace swap, only disposing it after reopening
-    // the fresh file. Compact() now disposes the old mapping right after merging (the only step that
-    // still needs it) and BEFORE SnapshotWriter.Write ever touches `path` on disk. This test mainly
-    // guards that the reordering didn't break the actual persist -- the merged data must still be
-    // exactly what was mutated in, and the file must end up in a state a brand new reader can open.
+    // The old mapping stays readable through the rename. Cleanup of its backup must wait
+    // for the last reader and release of the mapping, especially on Windows 10.
     [TestMethod]
     public void Compact_WithPendingChanges_PersistsTheMergeAndLeavesAFreshlyOpenableFile()
     {
@@ -66,6 +62,7 @@ public sealed class LiveIndexTests
         var compacted = fixture.Index.Compact(fixture.Path, force: false);
 
         Assert.IsTrue(compacted);
+        Assert.IsFalse(File.Exists(fixture.Path + ".bak"));
         Assert.AreEqual(0, fixture.Index.PendingChangeCount);
 
         var (files, dirs) = fixture.Index.GetCounts();

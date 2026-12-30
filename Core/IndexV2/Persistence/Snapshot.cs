@@ -15,6 +15,7 @@ public sealed unsafe class Snapshot : IDisposable
     private byte* _base;
 
     internal SnapshotFormat.Meta Meta { get; }
+    internal long Length { get; }
     public int Count => Meta.RowCount;
     public int UniqueCount => Meta.UniqueCount;
     public string SourceKey => Meta.SourceKey;
@@ -67,7 +68,8 @@ public sealed unsafe class Snapshot : IDisposable
             // A truncated file (torn write / crashed checkpoint) would otherwise map fine and only blow
             // up later with an access violation when a query walks off the end of a section -- fail at
             // open, while the actual file size is still at hand.
-            if (stream.Length < totalLength)
+            Length = stream.Length;
+            if (Length < totalLength)
                 throw new InvalidDataException($"Snapshot file is truncated: header requires {totalLength} bytes but the file holds only {stream.Length}.");
 
             ValidateNameOffsets();
@@ -77,6 +79,13 @@ public sealed unsafe class Snapshot : IDisposable
             Dispose();
             throw;
         }
+    }
+
+    internal ReadOnlySpan<byte> Bytes(long offset, int length)
+    {
+        if (offset < 0 || length < 0 || offset > Length - length)
+            throw new InvalidDataException("Snapshot copy exceeds the mapped file.");
+        return new ReadOnlySpan<byte>(_base + offset, length);
     }
 
     private byte* Section(SnapshotSection section) => _base + _offsets[(int)section];
@@ -191,7 +200,11 @@ public sealed unsafe class Snapshot : IDisposable
     internal ReadOnlySpan<byte> AliasUtf8(int entry)
     {
         var entryOffsets = new ReadOnlySpan<uint>(Section(SnapshotSection.AliasEntryOffsets), Meta.AliasEntryCount + 1);
-        return new ReadOnlySpan<byte>(Section(SnapshotSection.AliasBlob) + entryOffsets[entry], (int)(entryOffsets[entry + 1] - entryOffsets[entry]));
+        var start = entryOffsets[entry];
+        var end = entryOffsets[entry + 1];
+        if (start > end || end > Meta.AliasBlobLength)
+            throw new InvalidDataException("Invalid alias offsets.");
+        return new ReadOnlySpan<byte>(Section(SnapshotSection.AliasBlob) + start, (int)(end - start));
     }
 
     internal byte AliasProviderId(int entry)

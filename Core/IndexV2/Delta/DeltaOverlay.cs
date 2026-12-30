@@ -27,6 +27,14 @@ public sealed class DeltaOverlay
         public string[]? Aliases;
         public byte[] ProviderIds = Array.Empty<byte>();
         public bool Removed;
+        public bool RemovedForRename;
+
+        internal DeltaRecord Reparent(Snapshot snapshot)
+        {
+            var copy = (DeltaRecord)MemberwiseClone();
+            copy.ParentBaseRow = Id == ParentFrn ? -1 : snapshot.FirstRowForId(ParentFrn);
+            return copy;
+        }
     }
 
     internal readonly Snapshot Snapshot;
@@ -47,12 +55,17 @@ public sealed class DeltaOverlay
 
     // USN identities are one-to-many (hard links). Index stable row numbers so Upsert's replacement
     // remains visible without rebuilding the lookup. Callers hold the owning LiveIndex lock.
-    internal void AppendAdded(DeltaRecord record)
+    internal bool IsUpserted(DeltaRecord record) =>
+        _addedById.TryGetValue(record.Id, out var row) && ReferenceEquals(Added[row], record);
+
+    internal void AppendAdded(DeltaRecord record, bool upsert = false)
     {
+        if (upsert) _addedById[record.Id] = Added.Count;
         if (!_addedRowsById.TryGetValue(record.Id, out var rows))
             _addedRowsById.Add(record.Id, rows = new List<int>(1));
         rows.Add(Added.Count);
         Added.Add(record);
+        AddedNameBytes += 2L * record.Name.Length;
     }
 
     // ponytail: retains removed rows until compaction, so cost is O(this FRN's history/hard links),
@@ -60,6 +73,7 @@ public sealed class DeltaOverlay
     internal ReadOnlySpan<int> AddedRowsForId(UInt128 id) =>
         _addedRowsById.TryGetValue(id, out var rows) ? CollectionsMarshal.AsSpan(rows) : default;
 
+    internal long AddedNameBytes { get; private set; }
     public int VisibleAddedCount => Added.Count(r => !r.Removed);
     public int PendingChangeCount => DeletedBase.Count + BaseOverrides.Count + RenamedAway.Count + MetadataOverrides.Count + Added.Count;
 
@@ -115,6 +129,7 @@ public sealed class DeltaOverlay
                 CountRemoved(wasDirectory);
                 CountAdded(isDirectory);
             }
+            AddedNameBytes += 2L * (name.Length - existing.Name.Length);
             Added[deltaIdx] = record;
         }
         else if (TryFindBaseRow(id, out var baseRow) && !DeletedBase.Contains(baseRow) && !RenamedAway.ContainsKey(baseRow))
@@ -128,8 +143,7 @@ public sealed class DeltaOverlay
             // Includes id REUSE after a delete (editors save via rename-away-and-back constantly): the
             // tombstoned base row must stay dead and the reused id gets a fresh delta row, exactly
             // like the old engine's TryGetIndexById-skips-deleted + append behavior.
-            _addedById[id] = Added.Count;
-            AppendAdded(record);
+            AppendAdded(record, upsert: true);
             CountAdded(isDirectory);
         }
     }

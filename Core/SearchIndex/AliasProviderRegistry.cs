@@ -125,17 +125,14 @@ public static class AliasProviderRegistry
     /// </summary>
     public static IEnumerable<IAliasProvider> GetAllProviders() => Providers;
 
-    // Identifies "the exact set of installed alias providers, at their exact versions" that
-    // AliasGeneration baked into a snapshot's alias data. Deliberately independent of FilterFunc
-    // (enabled/disabled state) -- installing or removing a provider, or a provider bumping its own
-    // Version (an algorithm/rule change), is the only thing that can make previously-generated aliases
-    // stale; toggling enabled/disabled never does (see GetAllProviders). Compared against a snapshot's
-    // stored AliasProvidersFingerprint on load (mirrors IndexerHelper.ComputeExclusionFingerprint) --
-    // a mismatch means a forced recompaction is needed to regenerate every unique name's aliases.
+    // Reused alias bytes carry numeric provider IDs. Include their assignment in the stamp
+    // so a different registration order cannot silently attribute aliases to another provider.
+    // Keep the original encoding for ID zero, preserving single-provider snapshots.
     public static string ComputeProvidersFingerprint()
     {
         var entries = GetAllProviders()
-            .Select(p => $"{GetComponentId(p)}:{p.Version}")
+            .Select(p => GetProviderId(p) is var id && id != 0
+                ? $"{id}:{GetComponentId(p)}:{p.Version}" : $"{GetComponentId(p)}:{p.Version}")
             .Distinct(StringComparer.Ordinal)
             .OrderBy(e => e, StringComparer.Ordinal);
         var sb = new StringBuilder();

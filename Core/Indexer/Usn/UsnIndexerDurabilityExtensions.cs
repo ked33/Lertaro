@@ -16,12 +16,13 @@ internal static class UsnIndexerDurabilityExtensions
     internal const long MaxCompactionDeferralMs = 5 * 60_000;
     internal const int BusyCompactPendingThreshold = 65_536;
 
-    // Caller holds LockObj. A busy drive must not postpone another drive, or postpone itself
-    // indefinitely. The existing once-a-minute gate still bounds expensive maintenance attempts.
-    // ponytail: pending entries approximate memory pressure; byte accounting is the upgrade path
-    // if exceptionally long names make this entry-count ceiling too coarse.
-    internal static bool ShouldCompactDrive(UsnIndexer.DriveRuntimeMetadata metadata, int pending, long nowTicks)
+    // Limit write amplification on large drives. A bounded delay, high memory pressure or a
+    // shrinking replay window overrides batching. Non-journal drives retain their own policy.
+    internal static bool ShouldCompactDrive(UsnIndexer.DriveRuntimeMetadata metadata, int pending, long nowTicks,
+        long deltaBytes = 0, long snapshotBytes = 0, bool nearWrap = false)
     {
+        if (nearWrap || pending >= BusyCompactPendingThreshold || deltaBytes >= 8L * 1024 * 1024)
+            return true;
         if (pending < IdleCompactPendingThreshold)
         {
             metadata.CompactionDeferredSinceTicks = null;
@@ -29,10 +30,9 @@ internal static class UsnIndexerDurabilityExtensions
         }
 
         metadata.CompactionDeferredSinceTicks ??= nowTicks;
-        return !metadata.LastChangeTicks.HasValue
-            || nowTicks - metadata.LastChangeTicks.Value >= ChangeQuietPeriodMs
-            || pending >= BusyCompactPendingThreshold
-            || nowTicks - metadata.CompactionDeferredSinceTicks.Value >= MaxCompactionDeferralMs;
+        return nowTicks - metadata.CompactionDeferredSinceTicks.Value >= MaxCompactionDeferralMs
+            || (deltaBytes >= snapshotBytes / 100 && (!metadata.LastChangeTicks.HasValue
+                || nowTicks - metadata.LastChangeTicks.Value >= ChangeQuietPeriodMs));
     }
 
     // Records the journal position a successfully applied batch reached, so the next persist can stamp
@@ -98,14 +98,13 @@ internal static class UsnIndexerDurabilityExtensions
 
     // Folds each drive's accumulated delta into its cache file, stamped with the live watermark (journal
     // drives) or the metadata it was built with (FAT32/exFAT drives, whose only in-session persist this is).
-    // Returns how many drives were written. Cheap to call often: drives below IdleCompactPendingThreshold
-    // are skipped outright and Compact's own force:false path skips one whose delta emptied meanwhile.
+    // Returns the number written. Only journal pressure can force an idle stamp with no pending rows.
     // `onReindexRequired` is the plain per-drive rebuild request: a lost journal delta requests catch-up,
     // a FAT32/exFAT drive whose write failed a re-walk, and any drive whose index was left unusable a rebuild.
     public static int CompactIdleDeltas(this UsnIndexer indexer, string cacheDir, Action<string>? onReindexRequired = null, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var targets = new List<(string Drive, LiveIndex Live, CompactionStamp Stamp)>();
+        var targets = new List<(string Drive, LiveIndex Live, bool CheckJournal)>();
         var toDrop = new List<(string Drive, DriveMonitorRegistration? Watcher)>();
         var toCatchUp = new List<string>();
         lock (indexer.LockObj)
@@ -130,10 +129,10 @@ internal static class UsnIndexerDurabilityExtensions
                 // here was left unusable by a failed save: another pass's Compact, the catch-up save
                 // (IndexCacheManager.SaveDrivesToCache) or the alias reconciler. It serves nothing, and is
                 // recovered like the one below, unless whoever found it first already asked (ClaimRecoveryReport).
-                int pending;
+                CompactionPressure pressure;
                 try
                 {
-                    pending = live.PendingChangeCount;
+                    pressure = CompactionPressure.Read(live);
                 }
                 catch (ObjectDisposedException)
                 {
@@ -153,22 +152,14 @@ internal static class UsnIndexerDurabilityExtensions
                 }
                 if (journal && indexer.Status.Drives.Any(d => d.Drive.Equals(drive, StringComparison.OrdinalIgnoreCase) && d.State == "indexing"))
                     continue;
-                if (journal ? !ShouldCompactDrive(metadata, pending, Environment.TickCount64) : pending < IdleCompactPendingThreshold)
-                    continue;
-
-                // A replay owns its drive until it finishes: Compact holds the LiveIndex write lock
-                // across the merge and the whole snapshot rewrite, and taking it in the middle of a
-                // catch-up drain stalls exactly the replay that is trying to catch up before the journal
-                // moves on. The watermark stays where it is, so the next tick after the drain persists
-                // the same changes -- nothing is lost by waiting.
-                if (indexer.IsReplayInProgress(drive))
-                    continue;
-
-                // Stamp read BEFORE Compact, never after: a batch landing in between can only make the
-                // persisted content NEWER than the stamp, so the next cold start replays a few records
-                // that were already applied (harmless, and RemoveLink reports them). The opposite order
-                // could persist a stamp ahead of content, which is the permanent hole this pins against.
-                targets.Add((drive, live, new CompactionStamp(metadata.JournalId, metadata.NextUsn)));
+                // Catch-up owns the drive until replay completes. Query the physical journal only
+                // when a new watermark is available and the normal gates would defer the save.
+                if (indexer.IsReplayInProgress(drive)) continue;
+                var due = journal
+                    ? ShouldCompactDrive(metadata, pressure.Pending, Environment.TickCount64, pressure.DeltaBytes, pressure.SnapshotBytes)
+                    : pressure.Pending >= IdleCompactPendingThreshold;
+                if (due || (journal && pressure.CanAdvance(metadata)))
+                    targets.Add((drive, live, !due));
             }
             foreach (var drive in toCatchUp)
                 indexer._leftUnusable.Add(drive);
@@ -188,30 +179,36 @@ internal static class UsnIndexerDurabilityExtensions
             RecoverDropped(indexer, drive, watcher, onReindexRequired, "its index was left unusable by a failed save");
 
         var written = 0;
-        foreach (var (drive, live, stamp) in targets)
+        foreach (var (drive, live, checkJournal) in targets)
         {
             // A snapshot rewrite already in progress must finish atomically; stop before starting
             // another drive so shutdown does not queue every remaining full-index rewrite.
             token.ThrowIfCancellationRequested();
             try
             {
-                // A previous drive's rewrite may have taken seconds. Recheck this drive before
-                // starting; its workload or live-index instance may have changed in that time.
+                // Never perform volume I/O under LockObj. Refresh the stamp before freezing,
+                // after any slow writes on other drives, and only from applied batches.
+                var window = checkJournal ? UsnJournalInfo.TryQuery(drive) : null;
+                CompactionStamp stamp;
+                bool urgent;
                 lock (indexer.LockObj)
                 {
                     if (!indexer._recordIndexes.TryGetValue(drive, out var current) || !ReferenceEquals(current, live)
                         || !indexer._driveMetadata.TryGetValue(drive, out var metadata)
                         || indexer.Status.Drives.Any(d => d.Drive.Equals(drive, StringComparison.OrdinalIgnoreCase)
-                            && d.State == "indexing")
-                        || indexer.IsReplayInProgress(drive)
-                        || (VolumeHelper.IsJournalCapableFileSystem(metadata.FileSystemType)
-                            && !ShouldCompactDrive(metadata, live.PendingChangeCount, Environment.TickCount64)))
+                            && d.State == "indexing") || indexer.IsReplayInProgress(drive))
                         continue;
+                    var pressure = CompactionPressure.Read(live);
+                    var journal = VolumeHelper.IsJournalCapableFileSystem(metadata.FileSystemType);
+                    urgent = journal && pressure.CanAdvance(metadata) && pressure.NearWrap(window);
+                    if (journal ? !ShouldCompactDrive(metadata, pressure.Pending, Environment.TickCount64,
+                            pressure.DeltaBytes, pressure.SnapshotBytes, urgent)
+                        : pressure.Pending < IdleCompactPendingThreshold)
+                        continue;
+                    stamp = new CompactionStamp(metadata.JournalId, metadata.NextUsn);
                 }
-                // Outside LockObj on purpose: this holds the LiveIndex write lock across a full merge and
-                // a multi-hundred-MB rewrite, which no search should queue behind while the indexer is
-                // otherwise idle. Compact's own force:false gate re-checks the delta under that lock.
-                if (live.Compact(LocalDriveCacheLocator.GetCachePath(cacheDir, drive), stamp))
+                token.ThrowIfCancellationRequested();
+                if (live.Compact(LocalDriveCacheLocator.GetCachePath(cacheDir, drive), stamp, force: urgent))
                 {
                     written++;
                     lock (indexer.LockObj)
@@ -222,6 +219,7 @@ internal static class UsnIndexerDurabilityExtensions
                     }
                 }
             }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 bool replaced, journal, unusable, recoverJournal, reported;

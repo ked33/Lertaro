@@ -35,6 +35,7 @@ internal static class SnapshotFormat
 
     internal sealed class Meta
     {
+        internal Meta Copy() => (Meta)MemberwiseClone();
         public bool HasRecursiveSizes;
         public string SourceKey = string.Empty;
         // Fully-formed root prefix ("C:\", "\\server\share\", ...) -- stored, not derived, so UNC and

@@ -26,27 +26,6 @@ internal static class SnapshotWriterOps
         return found;
     }
 
-    // Fallback lookup by 48-bit MFT Record Index when 64-bit FRN sequence numbers mismatch.
-    internal static int ResolveParentIndexWithRecordIndexFallback(UInt128[] ids, UInt128 parentId, ref Dictionary<ulong, int>? recordIndexMap)
-    {
-        var idx = FirstRowForId(ids, parentId);
-        if (idx >= 0)
-            return idx;
-
-        if (recordIndexMap == null)
-        {
-            recordIndexMap = new Dictionary<ulong, int>(ids.Length);
-            for (var i = 0; i < ids.Length; i++)
-            {
-                var recordIndex = (ulong)ids[i] & 0xFFFFFFFFFFFF;
-                recordIndexMap.TryAdd(recordIndex, i);
-            }
-        }
-
-        var parentRecordIndex = (ulong)parentId & 0xFFFFFFFFFFFF;
-        return recordIndexMap.TryGetValue(parentRecordIndex, out var fallbackIdx) ? fallbackIdx : -1;
-    }
-
     internal static void WriteSection(FileStream stream, long[] offsets, SnapshotSection section, ReadOnlySpan<byte> bytes)
     {
         stream.Position = offsets[(int)section];

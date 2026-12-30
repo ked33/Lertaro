@@ -1,6 +1,6 @@
 using Lertaro.Core.IndexV2.Delta;
-
 using Lertaro.Core.IndexV2.Persistence;
+
 namespace Lertaro.Core.IndexV2;
 
 // Fields the snapshot itself doesn't own live authority over -- LOCAL drives track JournalId/NextUsn
@@ -15,35 +15,21 @@ public readonly record struct CompactionStamp(
     string? ExclusionRulesFingerprint = null,
     DateTime? LastUpdated = null);
 
-// Folds a Snapshot + its DeltaOverlay into a fresh snapshot file: every live row (unmodified base,
-// metadata-refreshed base, renamed/moved override, or freshly added) becomes one FileRecord, fed
-// through the same SnapshotWriter a full rebuild uses -- no separate merge-format code path to keep
-// in sync. Renamed-away base rows are dropped; their live identity (if any arrived) is already
-// present as a delta row via ParentFrn-based attribution, matching the DeltaOverlay invariant that at
-// most one live directory row exists per FRN.
+// Disk compaction merges directly into snapshot columns. Only callers needing a scan baseline
+// materialize a FileRecordStore with one decoded name per record.
 public static class Compaction
 {
     public static void Compact(Snapshot snapshot, DeltaOverlay delta, string path, CompactionStamp stamp = default)
-        => SnapshotWriter.Write(BuildMergedStore(snapshot, delta, stamp), path);
+    {
+        if (!ReferenceEquals(snapshot, delta.Snapshot))
+            throw new ArgumentException("The overlay belongs to a different snapshot.", nameof(delta));
+        SnapshotWriter.WriteMerged(new FrozenDelta(delta), path, stamp);
+    }
 
-    // The merge half of compaction, without the file write -- also backs NetworkIndex.ToStore(), which
-    // needs a FileRecordStore (not a file on disk) as the next scan's TreeDiffBaseline input.
+    // NetworkIndex.ToStore needs this materialized form as the next scan baseline.
     public static FileRecordStore BuildMergedStore(Snapshot snapshot, DeltaOverlay delta, CompactionStamp stamp = default)
     {
-        var store = new FileRecordStore
-        {
-            SourceKey = snapshot.SourceKey,
-            SourceKind = snapshot.SourceKind,
-            IdKind = snapshot.IdKind,
-            FileSystemType = snapshot.FileSystemType,
-            VolumeSerialNumber = snapshot.VolumeSerialNumber,
-            RootId = snapshot.RootId,
-            JournalId = stamp.JournalId ?? snapshot.JournalId,
-            NextUsn = stamp.NextUsn ?? snapshot.NextUsn,
-            IsComplete = stamp.IsComplete ?? snapshot.IsComplete,
-            ExclusionRulesFingerprint = stamp.ExclusionRulesFingerprint ?? snapshot.ExclusionRulesFingerprint,
-            LastUpdated = stamp.LastUpdated ?? snapshot.LastUpdated,
-        };
+        var store = CreateStore(snapshot, stamp);
         store.Records.Capacity = snapshot.Count + delta.VisibleAddedCount;
 
         for (var row = 0; row < snapshot.Count; row++)
@@ -74,4 +60,19 @@ public static class Compaction
 
         return store;
     }
+
+    internal static FileRecordStore CreateStore(Snapshot snapshot, CompactionStamp stamp) => new()
+    {
+        SourceKey = snapshot.SourceKey,
+        SourceKind = snapshot.SourceKind,
+        IdKind = snapshot.IdKind,
+        FileSystemType = snapshot.FileSystemType,
+        VolumeSerialNumber = snapshot.VolumeSerialNumber,
+        RootId = snapshot.RootId,
+        JournalId = stamp.JournalId ?? snapshot.JournalId,
+        NextUsn = stamp.NextUsn ?? snapshot.NextUsn,
+        IsComplete = stamp.IsComplete ?? snapshot.IsComplete,
+        ExclusionRulesFingerprint = stamp.ExclusionRulesFingerprint ?? snapshot.ExclusionRulesFingerprint,
+        LastUpdated = stamp.LastUpdated ?? snapshot.LastUpdated,
+    };
 }

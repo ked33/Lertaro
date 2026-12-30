@@ -15,10 +15,7 @@ internal static class AliasProvidersReconciler
         if (stored == current)
             return;
 
-        // Fire-and-forget: Compact() already holds its own write lock for the duration (searches against
-        // this drive block for one recompaction, same as any other idle-triggered compaction), and this
-        // is a rare event (only an alias plugin install/removal/version bump triggers it, all of which
-        // require an app/service restart) -- not worth making the caller (snapshot open) wait on it.
+        // Regenerate stale aliases in the background while the old index remains searchable.
         _ = Task.Run(() =>
         {
             try

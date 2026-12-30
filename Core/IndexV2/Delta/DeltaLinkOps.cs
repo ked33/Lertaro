@@ -76,6 +76,7 @@ public static class DeltaLinkOps
         // marking this record Removed is enough for them to fall through to the source root until
         // the next AddLink recreates a live record under the same FRN -- no separate forwarding
         // bookkeeping needed for in-session (never-yet-compacted) directories.
+        added.RemovedForRename = true;
         added.Removed = true;
         delta.CountRemoved((added.Flags & (ushort)FileRecordFlags.Directory) != 0);
         return true;

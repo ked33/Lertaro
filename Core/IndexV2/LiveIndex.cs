@@ -1,24 +1,15 @@
+using System.Diagnostics;
 using Lertaro.Core.IndexV2.Delta;
-
 using Lertaro.Core.IndexV2.Persistence;
 using Lertaro.Core.IndexV2.Search;
+
 namespace Lertaro.Core.IndexV2;
 
-// Owns one drive's Snapshot + DeltaOverlay pair and the concurrency model the prototype never needed
-// (a single-threaded benchmark has no readers to race). Snapshot itself is immutable once mapped, so
-// searches never need to block each other -- only DeltaOverlay's mutable dictionaries/lists need
-// protection, and Compact() needs a consistent view to merge from. Readers take the read lock (many
-// concurrent searches); a USN/watcher batch or a Compact()/SwapSnapshot() call takes the write lock.
-//
-// Compact() deliberately holds the write lock for its ENTIRE duration (merge + file write + reopen),
-// not just the final swap -- DeltaOverlay's dictionaries aren't safe to iterate while a concurrent
-// Mutate() call could be appending to them, so there is no cheaper correct alternative without a
-// versioned/copy-on-write overlay. This blocks searches for the duration of one compaction (bounded,
-// background/idle-triggered), matching this codebase's existing tolerance for blocking full-process
-// GC.Collect calls during rebuilds. Shrinking this window is a valid future optimization, not a
-// correctness requirement.
+// Maintenance serializes mapping owners. Read and Mutate take only the reader/writer lock,
+// so they keep using the old immutable mapping throughout the merge, flush and verification.
 public sealed class LiveIndex : IDisposable
 {
+    private readonly object _maintenance = new();
     private readonly ReaderWriterLockSlim _lock = new(LockRecursionPolicy.NoRecursion);
     private Snapshot? _snapshot;
     private DeltaOverlay? _delta;
@@ -123,111 +114,158 @@ public sealed class LiveIndex : IDisposable
     public (int Files, int Dirs) GetCounts() => Read((snapshot, delta) =>
         (Math.Max(0, snapshot.TotalFiles + delta.FileCountDelta), Math.Max(0, snapshot.TotalDirs + delta.DirCountDelta)));
 
-    // Folds the current Snapshot+DeltaOverlay into a fresh snapshot file at `path` and swaps it in.
-    // No-op (returns false) unless `force` or there is something pending to fold -- a periodic
-    // idle-triggered compactor should pass force:false to skip pointless rewrites; a caller that must
-    // durably persist a new watermark regardless of file-level churn (matching the old engine's
-    // SaveDrivesToCache, which always wrote) should pass force:true. `stamp` lets a caller override
-    // fields the snapshot itself isn't the live authority for -- JournalId/NextUsn for local drives,
-    // IsComplete/ExclusionRulesFingerprint/LastUpdated for network/WSL/folder drives; omitted fields
-    // keep the snapshot's current value.
+    // Capture the watermark before the data. A later batch is carried in the next overlay and
+    // its watermark must never be attributed to the frozen file.
     public bool Compact(string path, CompactionStamp stamp = default, bool force = false)
+    {
+        lock (_maintenance)
+        lock (SnapshotWriter.GetPathLock(path))
+        {
+            var started = Stopwatch.GetTimestamp();
+            FrozenDelta frozen;
+            long revision;
+            _lock.EnterWriteLock();
+            var entered = Stopwatch.GetTimestamp();
+            try
+            {
+                EnsureUsable();
+                if (!force && _delta!.PendingChangeCount == 0) return false;
+                if (_recoveryStamp is { } pinned && stamp.JournalId.HasValue)
+                    stamp = stamp with
+                    {
+                        JournalId = pinned.JournalId,
+                        NextUsn = stamp.JournalId == pinned.JournalId && stamp.NextUsn.HasValue
+                            ? Math.Min(stamp.NextUsn.Value, pinned.NextUsn!.Value) : pinned.NextUsn
+                    };
+                frozen = new FrozenDelta(_delta!);
+                revision = Revision;
+            }
+            finally { _lock.ExitWriteLock(); }
+            var held = Stopwatch.GetElapsedTime(entered);
+
+            var temp = path + ".tmp";
+            var store = Compaction.CreateStore(frozen.Snapshot, stamp);
+            string? backup = null;
+            long bytes;
+            try
+            {
+                bytes = SnapshotWriter.Stage(store, frozen, temp);
+                // Verify before publication. Close the candidate for ReplaceFile on Windows.
+                using (var candidate = Snapshot.Open(temp))
+                    if (candidate.Length != bytes || candidate.Count != frozen.Count)
+                        throw new InvalidDataException("Staged snapshot does not match the merge.");
+
+                try
+                {
+                    // The old mapping shares delete, which permits rename. Defer deleting its
+                    // backup until the last reader has exited and the mapping has been released.
+                    FileRecordStoreReplaceHelper.ReplaceWithRetry(temp, path, saved => backup = saved);
+                    var next = Snapshot.Open(path);
+                    try
+                    {
+                        _lock.EnterWriteLock();
+                        entered = Stopwatch.GetTimestamp();
+                        try
+                        {
+                            var overlay = revision == Revision ? new DeltaOverlay(next) : frozen.Rebase(_delta!, next);
+                            _snapshot = next;
+                            _delta = overlay;
+                            Interlocked.Increment(ref _revision);
+                        }
+                        finally { _lock.ExitWriteLock(); }
+                        held += Stopwatch.GetElapsedTime(entered);
+                    }
+                    catch
+                    {
+                        next.Dispose();
+                        throw;
+                    }
+                }
+                catch (Exception error)
+                {
+                    if (backup != null)
+                    {
+                        try { File.Replace(backup, path, null, ignoreMetadataErrors: true); }
+                        catch (Exception rollback)
+                        {
+                            Logger.Log($"[LiveIndex] Could not restore the backup: {rollback.Message}", LogLevel.Error);
+                        }
+                    }
+                    RecoverPublication(path, revision, error);
+                    throw;
+                }
+            }
+            catch
+            {
+                SnapshotWriterOps.TryDelete(temp);
+                throw;
+            }
+
+            frozen.Snapshot.Dispose();
+            if (backup != null) SnapshotWriterOps.TryDelete(backup);
+            LastCompactionLockTime = held;
+            Logger.Log($"[LiveIndex] Compacted {store.SourceKey} rows={frozen.Count} bytes={bytes} " +
+                $"elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1} writeLockMs={held.TotalMilliseconds:F2}");
+            return true;
+        }
+    }
+
+    internal TimeSpan LastCompactionLockTime { get; private set; }
+
+    private void RecoverPublication(string path, long revision, Exception error)
     {
         _lock.EnterWriteLock();
         try
         {
-            EnsureUsable();
-            if (!force && _delta!.PendingChangeCount == 0)
-                return false;
-
-            // Merge first (the only step that still needs the OLD snapshot's memory-mapped data), then
-            // release that mapping BEFORE writing the fresh file over this same path. SnapshotWriter's
-            // temp-then-replace swap needs to delete the resulting backup file right after the rename,
-            // and an active memory mapping on it -- even one opened with FileShare.Delete, which only
-            // guarantees the RENAME succeeds -- can make that immediately-following delete fail on some
-            // Windows/filesystem combinations (seen reliably on a Windows 10 VM indexing a network share,
-            // not on Windows 11), leaving an orphaned .bak file this exact process still holds open.
-            if (_recoveryStamp is { } pinned && stamp.JournalId.HasValue)
-                stamp = stamp with
-                {
-                    JournalId = pinned.JournalId,
-                    NextUsn = stamp.JournalId == pinned.JournalId && stamp.NextUsn.HasValue
-                        ? Math.Min(stamp.NextUsn.Value, pinned.NextUsn!.Value) : pinned.NextUsn
-                };
-            var previousStamp = new CompactionStamp(_snapshot!.JournalId, _snapshot.NextUsn);
-            var mergedStore = Compaction.BuildMergedStore(_snapshot, _delta!, stamp);
+            // A batch that arrived during the write still belongs to the live pair. Keep both
+            // intact on failure, including on a non-journal drive with no way to replay it.
+            if (Revision != revision) return;
+            _recoveryStamp ??= new CompactionStamp(_snapshot!.JournalId, _snapshot.NextUsn);
+            Interlocked.Increment(ref _revision);
             _snapshot!.Dispose();
             _snapshot = null;
             _delta = null;
             try
             {
-                SnapshotWriter.Write(mergedStore, path);
                 _snapshot = Snapshot.Open(path);
                 _delta = new DeltaOverlay(_snapshot);
-                Interlocked.Increment(ref _revision);
-                return true;
             }
-            catch (Exception originalException)
+            catch (Exception reopen)
             {
-                _recoveryStamp ??= previousStamp;
-                Interlocked.Increment(ref _revision);
-                // SnapshotWriter.Write uses File.Replace, which is all-or-nothing. On a write failure the
-                // original pre-compaction file should still be at `path`; on a successful write followed by
-                // an open failure the fresh file is there but unreadable. Either way, try to keep this
-                // LiveIndex serving a valid snapshot before propagating the failure.
-                try
-                {
-                    _snapshot = Snapshot.Open(path);
-                    _delta = new DeltaOverlay(_snapshot);
-                    Logger.Log($"LiveIndex.Compact failed to write/reopen '{path}', recovered the on-disk snapshot: {originalException.Message}", LogLevel.Error);
-                }
-                catch (Exception reopenException)
-                {
-                    Logger.Log($"LiveIndex.Compact could not recover a snapshot after '{path}' write/reopen failure: {reopenException.Message}", LogLevel.Error);
-                    _snapshot = null;
-                    _delta = null;
-                    throw new ObjectDisposedException(nameof(LiveIndex), originalException);
-                }
-
-                throw;
+                _snapshot?.Dispose();
+                _snapshot = null;
+                Logger.Log($"[LiveIndex] Could not reopen snapshot: {reopen.Message}", LogLevel.Error);
+                throw new ObjectDisposedException(nameof(LiveIndex), error);
             }
         }
-        finally
-        {
-            _lock.ExitWriteLock();
-        }
+        finally { _lock.ExitWriteLock(); }
     }
 
-    // Swaps in a snapshot built OUTSIDE this LiveIndex (e.g. a full rebuild's first load) and resets
-    // the overlay to empty. Compact() reaches the same end state via SwapUnderLock while already
-    // holding the write lock; this is the entry point for callers that aren't already inside one.
     public void SwapSnapshot(Snapshot newSnapshot)
     {
-        _lock.EnterWriteLock();
-        try
+        lock (_maintenance)
         {
-            EnsureUsable();
-            SwapUnderLock(newSnapshot);
+            _lock.EnterWriteLock();
+            try
+            {
+                EnsureUsable();
+                var old = _snapshot;
+                _snapshot = newSnapshot;
+                _delta = new DeltaOverlay(newSnapshot);
+                _recoveryStamp = null;
+                Interlocked.Increment(ref _revision);
+                old?.Dispose();
+            }
+            finally { _lock.ExitWriteLock(); }
         }
-        finally
-        {
-            _lock.ExitWriteLock();
-        }
-    }
-
-    // Caller must already hold the write lock. Safe to dispose the old mapping synchronously here:
-    // the write lock is exclusive, so no Read() can be holding a reference into it concurrently.
-    private void SwapUnderLock(Snapshot newSnapshot)
-    {
-        var old = _snapshot;
-        _snapshot = newSnapshot;
-        _delta = new DeltaOverlay(newSnapshot);
-        _recoveryStamp = null;
-        Interlocked.Increment(ref _revision);
-        old?.Dispose();
     }
 
     public void Dispose()
+    {
+        lock (_maintenance) ReleaseSnapshot();
+    }
+
+    private void ReleaseSnapshot()
     {
         try
         {
