@@ -19,6 +19,7 @@ public class CoreExtensionsPlugin : IPlugin, IActionProvider, IConfigurable
             new CopyNameAction(),
             new CopyNameWithoutExtensionAction(),
             new CopyPathAction(),
+            new CopyQuotedPathAction(),
             new AddFavoriteAction(),
             new LocalSendAction(),
             new CutFileAction(),
