@@ -95,4 +95,54 @@ public sealed class QuickSearchWindowFocusHelperTests
         Assert.IsFalse(attempt.Succeeded);
         CollectionAssert.AreEqual(new[] { false }, results);
     }
+
+    [TestMethod]
+    public void CanContinueForegroundAttempt_AllowsOriginTargetAndTransientNullForeground()
+    {
+        var hwnd = new IntPtr(0x100);
+        var origin = new IntPtr(0x200);
+        Assert.IsTrue(QuickSearchWindowFocusHelper.CanContinueForegroundAttempt(hwnd, true, true, origin, origin));
+        Assert.IsTrue(QuickSearchWindowFocusHelper.CanContinueForegroundAttempt(hwnd, true, true, origin, hwnd));
+        Assert.IsTrue(QuickSearchWindowFocusHelper.CanContinueForegroundAttempt(hwnd, true, true, origin, IntPtr.Zero));
+    }
+
+    [TestMethod]
+    public void CanContinueForegroundAttempt_StopsOnThirdPartyForegroundOrUnavailableWindow()
+    {
+        var hwnd = new IntPtr(0x100);
+        var origin = new IntPtr(0x200);
+        var other = new IntPtr(0x300);
+        Assert.IsFalse(QuickSearchWindowFocusHelper.CanContinueForegroundAttempt(hwnd, true, true, origin, other));
+        Assert.IsFalse(QuickSearchWindowFocusHelper.CanContinueForegroundAttempt(IntPtr.Zero, true, true, origin, origin));
+        Assert.IsFalse(QuickSearchWindowFocusHelper.CanContinueForegroundAttempt(hwnd, false, true, origin, origin));
+        Assert.IsFalse(QuickSearchWindowFocusHelper.CanContinueForegroundAttempt(hwnd, true, false, origin, origin));
+    }
+
+    [TestMethod]
+    public void FocusAttempt_EscalatesFallbackOncePerStage()
+    {
+        var attempt = new QuickSearchWindowFocusHelper.FocusAttempt(500, _ => { }, altBypassAt: 120);
+        Assert.AreEqual(QuickSearchWindowFocusHelper.ForegroundFallback.None, attempt.LastFallback);
+        Assert.AreEqual(QuickSearchWindowFocusHelper.ForegroundFallback.AttachOnly, attempt.NextFallback(0));
+        Assert.AreEqual(QuickSearchWindowFocusHelper.ForegroundFallback.AttachOnly, attempt.LastFallback);
+        Assert.AreEqual(QuickSearchWindowFocusHelper.ForegroundFallback.None, attempt.NextFallback(20));
+        Assert.AreEqual(QuickSearchWindowFocusHelper.ForegroundFallback.None, attempt.NextFallback(119));
+        Assert.AreEqual(QuickSearchWindowFocusHelper.ForegroundFallback.AltTapBypass, attempt.NextFallback(120));
+        Assert.AreEqual(QuickSearchWindowFocusHelper.ForegroundFallback.AltTapBypass, attempt.LastFallback);
+        Assert.AreEqual(QuickSearchWindowFocusHelper.ForegroundFallback.None, attempt.NextFallback(140));
+    }
+
+    [TestMethod]
+    public void FocusAttempt_CompletedOrCancelledAttemptNeverRequestsFallback()
+    {
+        var cancelled = new QuickSearchWindowFocusHelper.FocusAttempt(500, _ => { }, altBypassAt: 120);
+        cancelled.Cancel();
+        Assert.AreEqual(QuickSearchWindowFocusHelper.ForegroundFallback.None, cancelled.NextFallback(0));
+        Assert.AreEqual(QuickSearchWindowFocusHelper.ForegroundFallback.None, cancelled.NextFallback(200));
+
+        var succeeded = new QuickSearchWindowFocusHelper.FocusAttempt(500, _ => { }, altBypassAt: 120);
+        Assert.IsTrue(succeeded.Tick(0, true, () => true));
+        Assert.AreEqual(QuickSearchWindowFocusHelper.ForegroundFallback.None, succeeded.NextFallback(0));
+        Assert.AreEqual(QuickSearchWindowFocusHelper.ForegroundFallback.None, succeeded.NextFallback(200));
+    }
 }

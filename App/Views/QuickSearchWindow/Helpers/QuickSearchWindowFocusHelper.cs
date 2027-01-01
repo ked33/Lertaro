@@ -5,6 +5,9 @@ namespace Lertaro.App.Views.QuickSearchWindow.Helpers;
 // Completes delayed keyboard-focus handoff to the quick search window.
 internal sealed class QuickSearchWindowFocusHelper
 {
+    private const int AttemptTimeoutMs = 500;
+    private const int AltBypassDelayMs = 120;
+
     private readonly Lertaro.App.QuickSearchWindow _window;
 
     internal QuickSearchWindowFocusHelper(Lertaro.App.QuickSearchWindow window) => _window = window;
@@ -15,10 +18,20 @@ internal sealed class QuickSearchWindowFocusHelper
     // query, which wants the caret parked after the text so the next keystroke appends to it.
     internal enum SearchBoxFocus { LeaveCaret, SelectAll, CaretAtEnd }
 
+    // Escalation stages when direct SetForegroundWindow is blocked by Windows' foreground lock.
+    // AttachOnly avoids synthetic input so buffered first keystrokes stay intact; AltTapBypass is a
+    // delayed last resort if thread attachment alone still cannot break the lock.
+    internal enum ForegroundFallback { None, AttachOnly, AltTapBypass }
+
     internal static SearchBoxFocus ResolveSearchBoxFocus(bool selectSearchText, bool caretAtEnd) =>
         selectSearchText ? SearchBoxFocus.SelectAll
         : caretAtEnd ? SearchBoxFocus.CaretAtEnd
         : SearchBoxFocus.LeaveCaret;
+
+    // A null foreground handle is a transient window-switch state, not the user choosing another app.
+    internal static bool CanContinueForegroundAttempt(IntPtr hwnd, bool isVisible, bool isEnabled, IntPtr origin, IntPtr foreground) =>
+        hwnd != IntPtr.Zero && isVisible && isEnabled
+        && (foreground == IntPtr.Zero || foreground == origin || foreground == hwnd);
 
     private DispatcherTimer? _timer;
     private FocusAttempt? _attempt;
@@ -52,7 +65,8 @@ internal sealed class QuickSearchWindowFocusHelper
         Cancel();
         _activationId = activationId;
         var origin = QuickSearchWindowNative.GetForegroundWindow();
-        var attempt = new FocusAttempt(Environment.TickCount64 + 500, success =>
+        var startedAt = Environment.TickCount64;
+        var attempt = new FocusAttempt(startedAt + AttemptTimeoutMs, success =>
         {
             if (success)
             {
@@ -63,7 +77,7 @@ internal sealed class QuickSearchWindowFocusHelper
                 }
             }
             CompleteActivation(activationId, success ? hwnd : IntPtr.Zero);
-        });
+        }, startedAt + AltBypassDelayMs);
         _attempt = attempt;
         var timer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(20) };
         _timer = timer;
@@ -71,17 +85,33 @@ internal sealed class QuickSearchWindowFocusHelper
         void Tick()
         {
             if (_attempt != attempt) { timer.Stop(); return; }
+            var now = Environment.TickCount64;
             var foreground = QuickSearchWindowNative.GetForegroundWindow();
-            var canContinue = hwnd != IntPtr.Zero && _window.IsVisible && _window.IsEnabled
-                && (foreground == origin || foreground == hwnd);
-            if (!attempt.Tick(Environment.TickCount64, canContinue, () =>
+            var canContinue = CanContinueForegroundAttempt(hwnd, _window.IsVisible, _window.IsEnabled, origin, foreground);
+            if (!attempt.Tick(now, canContinue, () =>
             {
                 if (QuickSearchWindowNative.GetForegroundWindow() != hwnd)
                 {
                     QuickSearchWindowNative.SetForegroundWindow(hwnd);
                     _window.Activate();
                 }
-                if (QuickSearchWindowNative.GetForegroundWindow() != hwnd) return false;
+                if (QuickSearchWindowNative.GetForegroundWindow() != hwnd)
+                {
+                    // AllowSetForegroundWindow from the background hook process can fail silently
+                    // under Windows' foreground lock; escalate through the hook only when direct
+                    // activation did not take foreground.
+                    switch (attempt.NextFallback(now))
+                    {
+                        case ForegroundFallback.AttachOnly:
+                            QuickSearchWindowNative.ForceForeground(hwnd, useAltTapBypass: false);
+                            break;
+                        case ForegroundFallback.AltTapBypass:
+                            QuickSearchWindowNative.ForceForeground(hwnd, useAltTapBypass: true);
+                            break;
+                    }
+                    return false;
+                }
+                if (!_window.IsActive) _window.Activate();
                 _window.TxtSearch.Focus();
                 System.Windows.Input.Keyboard.Focus(_window.TxtSearch);
                 return _window.IsActive && _window.TxtSearch.IsKeyboardFocused
@@ -92,7 +122,10 @@ internal sealed class QuickSearchWindowFocusHelper
             if (_attempt != attempt) return;
             if (!attempt.Succeeded && _window.IsVisible)
             {
-                Lertaro.Core.Logger.Log("[SearchActivation] Search box did not acquire keyboard focus; cancelling summon.", Lertaro.Core.LogLevel.Warn);
+                var finalForeground = QuickSearchWindowNative.GetForegroundWindow();
+                Lertaro.Core.Logger.Log(
+                    $"[SearchActivation] Search box did not acquire keyboard focus; cancelling summon. (hwnd=0x{hwnd.ToInt64():X}, fg=0x{finalForeground.ToInt64():X}, origin=0x{origin.ToInt64():X}, isActive={_window.IsActive}, isFocused={_window.TxtSearch.IsKeyboardFocused}, fallback={attempt.LastFallback})",
+                    Lertaro.Core.LogLevel.Warn);
                 _window.HideWindowNoRestore();
             }
         }
@@ -104,10 +137,28 @@ internal sealed class QuickSearchWindowFocusHelper
 
     // The retry's terminal state is shared by success, timeout, hide and resummon. Test it without
     // taking desktop focus in CI: a cancelled timer callback must never run activation again.
-    internal sealed class FocusAttempt(long deadline, Action<bool> complete)
+    internal sealed class FocusAttempt(long deadline, Action<bool> complete, long altBypassAt = long.MaxValue)
     {
         internal bool IsCompleted { get; private set; }
         internal bool Succeeded { get; private set; }
+        internal ForegroundFallback LastFallback { get; private set; }
+
+        internal ForegroundFallback NextFallback(long now)
+        {
+            if (IsCompleted) return ForegroundFallback.None;
+            if (LastFallback == ForegroundFallback.None)
+            {
+                LastFallback = ForegroundFallback.AttachOnly;
+                return ForegroundFallback.AttachOnly;
+            }
+            if (LastFallback == ForegroundFallback.AttachOnly && now >= altBypassAt)
+            {
+                LastFallback = ForegroundFallback.AltTapBypass;
+                return ForegroundFallback.AltTapBypass;
+            }
+            return ForegroundFallback.None;
+        }
+
         internal bool Tick(long now, bool canContinue, Func<bool> focus)
         {
             if (IsCompleted) return true;
