@@ -177,6 +177,7 @@ public sealed class HookProcess : IDisposable
         {
             _appProcessId = value;
             WatchAppLiveness(value);
+            PrepareActiveArke();
         }
     }
 
@@ -337,6 +338,7 @@ public sealed class HookProcess : IDisposable
                         StringVal2 = className,
                         IsDesktop = isDesktop
                     });
+                    _explorerTracker.OnExplorerActivated += (hwnd, _, className, _) => _mouseHook?.PrepareArke(hwnd, className);
                     // No working-set trim here, unlike the App: this process holds the system-wide input
                     // hooks, and emptying its pages puts a hard fault into every keystroke callback --
                     // which is exactly the stall that gets a hook removed for good.
@@ -489,17 +491,18 @@ public sealed class HookProcess : IDisposable
                 RequestMenuTriggerPathRead();
                 _ipcServer.SendMessage(new IpcMessage { Id = IpcMessageId.MouseDoubleClick, MouseX = x, MouseY = y, Hwnd = view });
             };
-            _mouseHook.OnMouseMiddleClick += (x, y, foreground) =>
+            _mouseHook.OnMouseMiddleClick += (x, y, foreground, click) =>
             {
                 // The App resolves the clicked file manager off this callback. Let it activate that host
                 // even when this gesture began over an inactive window, without synthesizing Alt.
                 if (_keyboardHook?._settings.Hotkeys.QuickNavTriggerOnMiddleClick == true && _appProcessId != 0)
                     AllowSetForegroundWindow((int)_appProcessId);
-                Logger.Log($"[HookProcess] OnMouseMiddleClick at ({x}, {y}). ActiveHwnd={_explorerTracker?.ActiveHwnd}, IsExplorerOrDesktopActive={_explorerTracker?.IsExplorerOrDesktopActive}", LogLevel.Debug);
-                RequestMenuTriggerPathRead();
-                _ipcServer.SendMessage(new IpcMessage { Id = IpcMessageId.MouseMiddleClick, MouseX = x, MouseY = y, Hwnd = foreground });
+                _ipcServer.SendMessage(new IpcMessage { Id = IpcMessageId.MouseMiddleClick, MouseX = x, MouseY = y, Hwnd = foreground, MiddleClick = click });
+                // The clicked window has not yet been activated for an inactive Arke press.
+                if (click.ArkeWindow == 0 || click.ArkeWindow == foreground.ToInt64()) RequestMenuTriggerPathRead();
             };
             _mouseHook.Start();
+            PrepareActiveArke();
 
             Logger.Log("[HookProcess] Hooks and ExplorerTracker initialized successfully.", LogLevel.Info);
 
@@ -534,10 +537,17 @@ public sealed class HookProcess : IDisposable
         }
     }
 
+    // The tracker and the App can register in either order at startup.
+    private void PrepareActiveArke()
+    {
+        if (_explorerTracker is { } tracker)
+            _mouseHook?.PrepareArke(tracker.ActiveHwnd, tracker.LastActiveExplorerClassName ?? string.Empty);
+    }
+
     // A mouse-summoned quick-nav menu is built from whatever path the tracker already had, and a click inside
     // an ALREADY-active window raises no foreground change that would refresh it -- so the menu would name the
     // folder the user just left, which is what "add current folder" writes into its prompt. Ask for a read
-    // ahead of the click's own IPC message; it runs on the scheduler's thread, never on this hook callback.
+    // on the scheduler thread, without making the menu wait for a reply.
     private void RequestMenuTriggerPathRead() => _explorerTracker?.RequestHostPathRead(immediate: true);
 
     // A temporarily-disabled, blacklisted, or fullscreen foreground app suppresses quick-nav mouse

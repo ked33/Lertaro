@@ -36,6 +36,9 @@ public class Provider : IQuickNavigationProvider
 
     public bool ShowGroupHeader => false;
 
+    // Hovered Explorer folders use the normal, context-specific build.
+    public bool CanPrepareRoot => true;
+
     public bool CanProvide(ISearchResult result) => result != null && !string.IsNullOrEmpty(result.FullPath);
 
     public IEnumerable<DynamicMenuItem> GetMenuItems(ISearchResult result, IntPtr hMenu) =>

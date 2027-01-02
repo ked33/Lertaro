@@ -26,13 +26,13 @@ public sealed class ArkeInlineSearchAdapter : IQuickNavigationTabAdapter, IFolde
     public bool CanTrigger(IntPtr focusedHwnd, string className) =>
         focusedHwnd != IntPtr.Zero && !UiaFocusTracker.IsFocusedElementEditable();
 
+    public bool QuickNavigationEnabled => PluginSettingsService.GetSetting(ArkePlugin.PluginId, "EnableQuickNav", true);
+
     public bool CanShowQuickNav(IntPtr hwndUnderCursor, string classNameUnderCursor) =>
-        PluginSettingsService.GetSetting(ArkePlugin.PluginId, "EnableQuickNav", true)
-        && CanTrigger(hwndUnderCursor, classNameUnderCursor);
+        QuickNavigationEnabled && CanTrigger(hwndUnderCursor, classNameUnderCursor);
 
     public bool CanShowQuickNav(IntPtr hwndUnderCursor, string classNameUnderCursor, int screenX, int screenY) =>
-        PluginSettingsService.GetSetting(ArkePlugin.PluginId, "EnableQuickNav", true)
-        && UiaFocusTracker.IsFileListPoint(screenX, screenY);
+        QuickNavigationEnabled && UiaFocusTracker.IsFileListPoint(screenX, screenY);
 
     public string? GetSearchScope(IntPtr hwnd) =>
         GetSearchScopeCore(hwnd, ArkeIpcClient.QueryState);

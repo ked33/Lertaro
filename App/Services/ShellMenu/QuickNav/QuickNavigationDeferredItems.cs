@@ -15,6 +15,7 @@ internal static class QuickNavigationDeferredItems
         var cancellation = new CancellationTokenSource();
         DynamicMenuItem? pending = null;
         var ready = false;
+        Action? stopWatching = null;
         var detached = false;
 
         void Detach()
@@ -23,11 +24,7 @@ internal static class QuickNavigationDeferredItems
             detached = true;
             menu.Opened -= Opened;
             menu.Closed -= Closed;
-            menu.MouseMove -= Retry;
-            menu.MouseLeave -= Retry;
-            menu.PreviewMouseUp -= Retry;
-            menu.PreviewKeyUp -= Retry;
-            menu.RemoveHandler(MenuItem.SubmenuClosedEvent, new RoutedEventHandler(Retry));
+            stopWatching?.Invoke();
             cancellation.Cancel();
             cancellation.Dispose();
         }
@@ -69,7 +66,6 @@ internal static class QuickNavigationDeferredItems
             Detach();
         }
 
-        void Retry(object? sender, RoutedEventArgs e) => menu.Dispatcher.BeginInvoke(new Action(Apply), DispatcherPriority.Background);
         void Closed(object? sender, RoutedEventArgs e) => Detach();
         void Opened(object? sender, RoutedEventArgs e)
         {
@@ -97,13 +93,10 @@ internal static class QuickNavigationDeferredItems
             }), DispatcherPriority.Background);
         }
 
-        menu.Opened += Opened;
+        if (menu.IsOpen) Opened(menu, new());
+        else menu.Opened += Opened;
         menu.Closed += Closed;
-        menu.MouseMove += Retry;
-        menu.MouseLeave += Retry;
-        menu.PreviewMouseUp += Retry;
-        menu.PreviewKeyUp += Retry;
-        menu.AddHandler(MenuItem.SubmenuClosedEvent, new RoutedEventHandler(Retry));
+        stopWatching = WatchInput(menu, Apply);
     }
 
     // Optional rows do not leave leading, trailing or duplicate separators while they are hidden.
@@ -124,6 +117,53 @@ internal static class QuickNavigationDeferredItems
                 if (divider.Visibility == Visibility.Visible) hasRow = false;
             }
         }
+    }
+
+    internal static void WhenSafe(QuickNavigationSurface menu, Action apply)
+    {
+        var detached = false;
+        Action? stopWatching = null;
+        void Detach(object? sender, RoutedEventArgs e)
+        {
+            detached = true;
+            menu.Closed -= Detach;
+            stopWatching?.Invoke();
+        }
+
+        void TryApply()
+        {
+            if (detached || !menu.IsOpen || !CanChange(menu)) return;
+            Detach(null, new());
+            try { apply(); }
+            catch (Exception ex)
+            {
+                Core.Logger.Log($"[QuickNavigation] Group update failed: {ex.Message}", Core.LogLevel.Warn);
+            }
+        }
+
+        menu.Closed += Detach;
+        stopWatching = WatchInput(menu, TryApply);
+        TryApply();
+    }
+
+    private static Action WatchInput(QuickNavigationSurface menu, Action retry)
+    {
+        void Retry(object? sender, RoutedEventArgs e) =>
+            menu.Dispatcher.BeginInvoke(retry, DispatcherPriority.Background);
+
+        menu.MouseMove += Retry;
+        menu.MouseLeave += Retry;
+        menu.PreviewMouseUp += Retry;
+        menu.PreviewKeyUp += Retry;
+        menu.AddHandler(MenuItem.SubmenuClosedEvent, new RoutedEventHandler(Retry));
+        return () =>
+        {
+            menu.MouseMove -= Retry;
+            menu.MouseLeave -= Retry;
+            menu.PreviewMouseUp -= Retry;
+            menu.PreviewKeyUp -= Retry;
+            menu.RemoveHandler(MenuItem.SubmenuClosedEvent, new RoutedEventHandler(Retry));
+        };
     }
 
     // Growing a popup near a screen edge can reposition the whole popup, not just its tail.

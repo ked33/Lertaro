@@ -34,6 +34,10 @@ internal static class QuickNavigationTriggerGate
         enabled && triggerType == MouseTriggerType.MiddleClick && !isDesktop
         && processName.Equals("explorer", StringComparison.OrdinalIgnoreCase);
 
+    internal static bool MatchesConfirmedHit(Core.Wire.MiddleClickInfo info, nint view, uint pid) =>
+        info.Started > 0 && info.Tested >= info.Started && view != 0 && pid != 0
+        && info.ArkeWindow == view.ToInt64() && info.ArkeProcess == pid;
+
     private static bool CanShowInExplorer(IntPtr activeHwnd, bool trackedDesktop, int x, int y, MouseTriggerType triggerType)
     {
         var hwndUnderCursor = PointNative.WindowFromPoint(new PointNative.POINT { x = x, y = y });

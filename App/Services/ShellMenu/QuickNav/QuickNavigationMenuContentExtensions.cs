@@ -152,7 +152,7 @@ internal static class QuickNavigationMenuContentExtensions
     }
 
     internal static MenuItem CreateMenuItem(DynamicMenuItem item, ISearchResult result,
-        IQuickNavigationProvider provider, QuickNavigationSurface contextMenu, QuickNavTriggerContext trigger,
+        IQuickNavigationProvider provider, QuickNavigationSurface contextMenu,
         bool enableRightClick = true, MenuItem? existing = null)
     {
         if (item.IsHeader) return CreateHeaderMenuItem(item.Text, item.OnExecute, null, contextMenu);
@@ -169,7 +169,7 @@ internal static class QuickNavigationMenuContentExtensions
         if (hasChildren)
         {
             ((MenuItem)menuItem.Items[0]).Header = TranslationService.Get("QuickNav_Loading");
-            row.LoadChildren = () => _ = QuickNavigationSubMenuLoader.EnsureLoadedAsync(menuItem, result, item, provider, contextMenu, trigger);
+            row.LoadChildren = () => _ = QuickNavigationSubMenuLoader.EnsureLoadedAsync(menuItem, result, item, provider, contextMenu);
         }
 
         row.SetIcon(menuItem, item, itemPath);
@@ -177,6 +177,7 @@ internal static class QuickNavigationMenuContentExtensions
 
         void TriggerAction(bool newTab)
         {
+            var trigger = contextMenu.Trigger;
             var tabAction = QuickNavigationNavigator.GetTabAction(trigger, item, itemPath, canNavigate, newTab);
             if (newTab && tabAction == null)
             {
@@ -220,6 +221,7 @@ internal static class QuickNavigationMenuContentExtensions
             if (!CanExecutePath(item, itemPath)) return;
             // Windows Explorer keeps its existing QTTabBar middle-click route. Third-party adapters
             // such as Arke receive the explicit tab request here instead.
+            var trigger = contextMenu.Trigger;
             var tabAction = trigger.TabAdapter != null
                 ? QuickNavigationNavigator.GetTabAction(trigger, item, itemPath, canNavigate, newTab: true)
                 : null;

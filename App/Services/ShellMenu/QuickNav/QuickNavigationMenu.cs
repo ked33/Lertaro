@@ -1,7 +1,6 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Input;
-using System.Windows.Threading;
 using Lertaro.PluginSdk.Abstractions;
 using Lertaro.PluginSdk.Abstractions.Plugins;
 using Lertaro.PluginSdk.Abstractions.Plugins.WindowAdapters;
@@ -32,44 +31,19 @@ public static class QuickNavigationMenu
         App.HookClient?.SendMessage(new IpcMessage { Id = IpcMessageId.SetQuickNavigationActive, BoolVal = IsActive });
     }
 
-    // Build the parked menu without activating it or asking providers for data.
-    internal static async void Prewarm()
+    internal static bool HasSession => _session != null;
+
+    internal static QuickNavigationSurface TakeSurface()
     {
-        if (_session != null || _spare != null) return;
-        try
-        {
-            var menu = CreateMenu();
-            var label = PluginSdk.Services.TranslationService.Get("QuickNav_Loading");
-            // Prepare the typical first page in small idle batches. A real trigger
-            // can take the partially populated menu between any two batches.
-            var icon = Task.Run(() => ShellIcons.ShellIconHelper.GetIconForPath("dummy_folder", true));
-            const int batchSize = 4;
-            for (var batch = 0; batch < 6; batch++)
-            {
-                if (batch != 0)
-                {
-                    await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-                    if (_spare != menu || _session != null || menu.Items.Count != batch * batchSize) break;
-                }
-                for (var i = 0; i < batchSize; i++)
-                {
-                    var row = new MenuItem { Icon = new System.Windows.Controls.Image() };
-                    _ = new QuickNavigationRow(row, menu, hasChildren: true);
-                    QuickNavigationMenuContentExtensions.SetItemHeader(row, label);
-                    menu.Items.Add(row);
-                }
-                if (batch == 0)
-                {
-                    MenuHelperWindow.Prewarm(menu);
-                    _spare = menu;
-                }
-            }
-            await icon;
-        }
-        catch (Exception ex)
-        {
-            Core.Logger.Log($"[QuickNavigation] Prewarm failed: {ex.Message}", Core.LogLevel.Debug);
-        }
+        var menu = _spare ?? CreateMenu();
+        _spare = null;
+        return menu;
+    }
+
+    internal static void RecycleParked(QuickNavigationSurface menu)
+    {
+        if (QuickNavigationRootMenu.TryReset(menu)) _spare = menu;
+        else MenuHelperWindow.Discard(menu);
     }
 
     internal static bool ConsumeMiddleClick(int x, int y, bool insideApp, IntPtr foregroundAtPress)
@@ -117,32 +91,62 @@ public static class QuickNavigationMenu
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
     }
 
+    internal static void ShowArke(int x, int y, nint view, IQuickNavigationTabAdapter adapter, string? folder,
+        Func<bool> isCurrent, QuickNavigationTiming? timing)
+    {
+        if (!isCurrent()) return;
+        var trigger = new QuickNavTriggerContext(0, view, adapter, IsDesktop: false, TabAdapter: adapter);
+        _ = ShowCoreAsync(x, y, trigger, folder, isCurrentTrigger: isCurrent, fromMiddleClick: true,
+            confirmedArke: true, timing: timing);
+    }
+
     private static async Task ShowCoreAsync(int mouseX, int mouseY, QuickNavTriggerContext trigger, string? contextDirectory,
-        string? hoveredFolder = null, Func<bool>? isCurrentTrigger = null, bool fromMiddleClick = false)
+        string? hoveredFolder = null, Func<bool>? isCurrentTrigger = null, bool fromMiddleClick = false,
+        bool confirmedArke = false, QuickNavigationTiming? timing = null)
     {
         if (_activeContextMenu != null) _activeContextMenu.IsOpen = false;
         if (_session != null) _ = _session.CloseAsync();
-        var session = new QuickNavigationProviderSession(PluginManager.Instance.QuickNavigationProviders.ToArray());
+        var providers = PluginManager.Instance.QuickNavigationProviders.ToArray();
+        var prepared = confirmedArke ? QuickNavigationPreparation.Take(providers) : null;
+        if (!confirmedArke) QuickNavigationPreparation.Discard();
+        var session = prepared?.Session ?? new QuickNavigationProviderSession(providers);
         _session = session;
-        QuickNavigationSurface? menu = null;
+        var menu = prepared?.Menu;
+        var cache = menu != null ? "layout" : prepared != null ? "data" : "cold";
         bool Current() => ReferenceEquals(_session, session);
         try
         {
-            // Even Directory.Exists can wait on a disconnected network drive.
-            var path = await Task.Run(() => !string.IsNullOrEmpty(contextDirectory) && Directory.Exists(contextDirectory)
-                ? contextDirectory : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
-            if (!Current()) return;
-            var closed = session.Closed;
-            var result = new AppSearchResult
+            AppSearchResult result;
+            if (confirmedArke)
             {
-                FullPath = path, Name = Path.GetFileName(path), IsDir = true, ContextDirectory = contextDirectory ?? string.Empty,
-                HoveredFolderPath = hoveredFolder, OpenedFolderPathsLoader = () => CaptureOpenedFoldersAsync(closed)
-            };
-            var groups = await session.LoadAsync(result);
-            if (!Current() || isCurrentTrigger?.Invoke() == false) return;
-            menu = _spare ?? CreateMenu();
-            _spare = null;
-            QuickNavigationRootMenu.Populate(menu, result, trigger, groups, Current);
+                result = prepared?.Result ?? session.CreateResult();
+                session.Bind(result, contextDirectory, () => trigger.TabAdapter!.GetSearchScope(trigger.ActiveHwnd));
+                timing?.Mark("snapshot");
+                if (menu == null)
+                {
+                    var groups = await session.FirstPageAsync(result);
+                    if (!Current() || isCurrentTrigger?.Invoke() == false) return;
+                    timing?.Mark("data");
+                    menu = TakeSurface();
+                    QuickNavigationRootMenu.Populate(menu, result, trigger, groups, Current);
+                }
+                else menu.Trigger = trigger;
+                timing?.Mark("bind");
+            }
+            else
+            {
+                // Keep context-specific providers and Explorer's pinned hover row together.
+                var folder = await Task.Run(() => !string.IsNullOrEmpty(contextDirectory) && Directory.Exists(contextDirectory)
+                    ? contextDirectory : null);
+                if (!Current()) return;
+                result = session.CreateResult(folder);
+                result.ContextDirectory = contextDirectory ?? string.Empty;
+                result.HoveredFolderPath = hoveredFolder;
+                var groups = await session.LoadAsync(result);
+                if (!Current() || isCurrentTrigger?.Invoke() == false) return;
+                menu = TakeSurface();
+                QuickNavigationRootMenu.Populate(menu, result, trigger, groups, Current);
+            }
 
             // Validate the original host only before activating the helper. After activation
             // the helper owns the foreground and deferred rows use session identity alone.
@@ -150,8 +154,14 @@ public static class QuickNavigationMenu
             if (fromMiddleClick) menu.Tag = new System.Drawing.Point(mouseX, mouseY);
             // Acquire can show the helper while the file manager still owns the keyboard.
             SetActiveMenu(menu);
-            ShowMenu(menu, mouseX, mouseY, session);
+            ShowMenu(menu, mouseX, mouseY, session, timing);
+            if (confirmedArke && Current() && menu.IsOpen)
+            {
+                timing?.WatchFrame(menu, cache);
+                QuickNavigationRootMenu.FinishPending(menu, result, session, Current);
+            }
         }
+        catch (OperationCanceledException) when (!Current()) { }
         catch (Exception ex)
         {
             Core.Logger.Log($"[QuickNavigation] Root menu failed: {ex.Message}", Core.LogLevel.Warn);
@@ -165,28 +175,9 @@ public static class QuickNavigationMenu
                 _ = session.CloseAsync();
                 // A late host change can invalidate the trigger after rows were bound.
                 if (menu != null) MenuHelperWindow.Discard(menu);
+                QuickNavigationPreparation.Invalidate();
             }
         }
-    }
-
-    private static async Task<IReadOnlyList<string>> CaptureOpenedFoldersAsync(CancellationToken closed)
-    {
-        if (closed.IsCancellationRequested) return [];
-        var hookClient = App.HookClient;
-        if (hookClient?.IsConnected != true)
-            return PluginSdk.Services.ExplorerPathService.GetOpenedFolderPaths();
-        var completion = new TaskCompletionSource<IReadOnlyList<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Action<IReadOnlyList<string>> handler = _ => completion.TrySetResult(PluginSdk.Services.ExplorerPathService.GetOpenedFolderPaths());
-        hookClient.OnOpenedFoldersCaptured += handler;
-        try
-        {
-            hookClient.SendMessage(new IpcMessage { Id = IpcMessageId.RequestOpenedFolders });
-            return await completion.Task.WaitAsync(TimeSpan.FromMilliseconds(2100), closed).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (closed.IsCancellationRequested) { return []; }
-        catch (TimeoutException) { }
-        finally { hookClient.OnOpenedFoldersCaptured -= handler; }
-        return PluginSdk.Services.ExplorerPathService.GetOpenedFolderPaths();
     }
 
     private static QuickNavigationSurface CreateMenu()
@@ -211,9 +202,10 @@ public static class QuickNavigationMenu
         return menu;
     }
 
-    private static void ShowMenu(QuickNavigationSurface contextMenu, int mouseX, int mouseY, QuickNavigationProviderSession session)
+    private static void ShowMenu(QuickNavigationSurface contextMenu, int mouseX, int mouseY,
+        QuickNavigationProviderSession session, QuickNavigationTiming? timing)
     {
-        var helperWin = MenuHelperWindow.Acquire(contextMenu, mouseX, mouseY);
+        var helperWin = MenuHelperWindow.Acquire(contextMenu, mouseX, mouseY, timing);
         var hook = App.HookClient;
         void Outside(int x, int y)
         {
@@ -236,6 +228,7 @@ public static class QuickNavigationMenu
             var keep = !IsShowingShellMenu && QuickNavigationRootMenu.TryReset(contextMenu);
             helperWin.Release(keep);
             if (keep) _spare = contextMenu;
+            QuickNavigationPreparation.Invalidate();
             foreach (var provider in PluginManager.Instance.DynamicActionProviders)
                 PluginPerformanceMonitor.Measure(provider, provider.ClearSession);
         }
@@ -269,8 +262,8 @@ public static class QuickNavigationMenu
     internal static MenuItem CreateGroupHeader(string groupName, Action? headerAction, string? headerActionTooltip, QuickNavigationSurface contextMenu) =>
         QuickNavigationMenuContentExtensions.CreateGroupHeader(groupName, headerAction, headerActionTooltip, contextMenu);
 
-    internal static MenuItem CreateMenuItem(DynamicMenuItem item, ISearchResult result, IQuickNavigationProvider provider, QuickNavigationSurface contextMenu, QuickNavTriggerContext trigger, bool enableRightClick = true) =>
-        QuickNavigationMenuContentExtensions.CreateMenuItem(item, result, provider, contextMenu, trigger, enableRightClick);
+    internal static MenuItem CreateMenuItem(DynamicMenuItem item, ISearchResult result, IQuickNavigationProvider provider, QuickNavigationSurface contextMenu) =>
+        QuickNavigationMenuContentExtensions.CreateMenuItem(item, result, provider, contextMenu);
 
     public static T? FindVisualParent<T>(DependencyObject? child) where T : DependencyObject
     {

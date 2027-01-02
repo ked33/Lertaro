@@ -93,6 +93,7 @@ public sealed class CommandExecutionTests
         PluginSettingsService.GetSettingFunc = (_, key, fallback) => key == "CommandShowInQuickNav" ? true : fallback;
         string? launchedIn = null;
         var provider = new CommandQuickNavigationProvider(directory => launchedIn = directory, _ => true);
+        Assert.IsFalse(provider.CanPrepareRoot);
         var context = new Context { ContextDirectory = @"D:\original" };
         var item = Assert.ContainsSingle(provider.GetMenuItems(context, IntPtr.Zero));
         context.ContextDirectory = @"E:\later";

@@ -270,6 +270,7 @@ internal static class PluginSdkBridge
             Path = path
         });
         settings.Save();
+        ShellMenu.QuickNav.QuickNavigationPreparation.Invalidate();
         return true;
     }
 

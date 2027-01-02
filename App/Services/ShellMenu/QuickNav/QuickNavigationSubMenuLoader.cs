@@ -12,7 +12,7 @@ namespace Lertaro.App.Services.ShellMenu.QuickNav;
 internal static class QuickNavigationSubMenuLoader
 {
     public static async Task EnsureLoadedAsync(MenuItem menuItem, ISearchResult result, DynamicMenuItem item,
-        IQuickNavigationProvider provider, QuickNavigationSurface contextMenu, QuickNavTriggerContext trigger)
+        IQuickNavigationProvider provider, QuickNavigationSurface contextMenu)
     {
         // Hover, focus and SubmenuOpened can all arrive before the first fetch completes.
         if (menuItem.Tag != null || !contextMenu.IsOpen) return;
@@ -33,13 +33,13 @@ internal static class QuickNavigationSubMenuLoader
         menuItem.Tag = "loaded";
         var continuation = subItems.LastOrDefault(subItem => subItem.IsContinuation);
         menuItem.Items.Clear();
-        AddItems(menuItem, subItems.Where(subItem => !subItem.IsContinuation), result, provider, contextMenu, trigger);
+        AddItems(menuItem, subItems.Where(subItem => !subItem.IsContinuation), result, provider, contextMenu);
 
         if (menuItem.Items.Count == 0)
             menuItem.Items.Add(new MenuItem { Header = TranslationService.Get("QuickNav_EmptySubmenu"), IsEnabled = false });
 
         if (continuation != null)
-            AttachContinuationLoader(menuItem, continuation, result, provider, contextMenu, trigger);
+            AttachContinuationLoader(menuItem, continuation, result, provider, contextMenu);
 
         // Refresh the open branch without toggling IsSubmenuOpen, which causes a flash.
         await menuItem.Dispatcher.InvokeAsync(() =>
@@ -51,17 +51,17 @@ internal static class QuickNavigationSubMenuLoader
         }, DispatcherPriority.Loaded);
     }
 
-    private static void AddItems(MenuItem menuItem, IEnumerable<DynamicMenuItem> items, ISearchResult result, IQuickNavigationProvider provider, QuickNavigationSurface contextMenu, QuickNavTriggerContext trigger)
+    private static void AddItems(MenuItem menuItem, IEnumerable<DynamicMenuItem> items, ISearchResult result, IQuickNavigationProvider provider, QuickNavigationSurface contextMenu)
     {
         foreach (var subItem in items)
             // Root items already do this IsSeparator check (see QuickNavigationMenu.Show) -- missing
             // here meant a separator nested inside any submenu rendered as a real MenuItem with an
             // empty Header instead of an actual divider line, showing up as a blank row.
-            menuItem.Items.Add(subItem.IsSeparator ? QuickNavigationMenu.CreateSeparator() : QuickNavigationMenu.CreateMenuItem(subItem, result, provider, contextMenu, trigger));
+            menuItem.Items.Add(subItem.IsSeparator ? QuickNavigationMenu.CreateSeparator() : QuickNavigationMenu.CreateMenuItem(subItem, result, provider, contextMenu));
     }
 
     private static void AttachContinuationLoader(MenuItem menuItem, DynamicMenuItem initialContinuation,
-        ISearchResult result, IQuickNavigationProvider provider, QuickNavigationSurface contextMenu, QuickNavTriggerContext trigger)
+        ISearchResult result, IQuickNavigationProvider provider, QuickNavigationSurface contextMenu)
     {
         menuItem.Dispatcher.BeginInvoke(() =>
         {
@@ -81,7 +81,7 @@ internal static class QuickNavigationSubMenuLoader
                     var items = await Task.Run(() => QuickNavigationProviderSession.LoadChildren(provider, result, nextHandle));
                     if (!contextMenu.IsOpen || !QuickNavigationProviderSession.IsCurrent(provider, result)) return;
                     continuation = items.LastOrDefault(item => item.IsContinuation);
-                    AddItems(menuItem, items.Where(item => !item.IsContinuation), result, provider, contextMenu, trigger);
+                    AddItems(menuItem, items.Where(item => !item.IsContinuation), result, provider, contextMenu);
                 }
                 catch (Exception ex)
                 {

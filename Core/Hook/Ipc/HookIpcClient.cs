@@ -80,7 +80,7 @@ public sealed class HookIpcClient : IDisposable
     public event Action<int>? OnCtrlNumberPressed;
     public event Action<int, int>? OnMouseClick;
     public event Action<int, int, IntPtr>? OnMouseDoubleClick;
-    public event Action<int, int, IntPtr>? OnMouseMiddleClick;
+    public event Action<int, int, IntPtr, MiddleClickInfo>? OnMouseMiddleClick;
     public event Action<IntPtr, string, string, bool>? OnExplorerActivated;
     public event Action? OnExplorerDeactivated;
     public event Action<string, bool, bool>? OnPathCaptured;
@@ -386,7 +386,7 @@ public sealed class HookIpcClient : IDisposable
                     break;
 
                 case IpcMessageId.MouseMiddleClick:
-                    OnMouseMiddleClick?.Invoke(msg.MouseX, msg.MouseY, (IntPtr)msg.Hwnd);
+                    OnMouseMiddleClick?.Invoke(msg.MouseX, msg.MouseY, (IntPtr)msg.Hwnd, msg.MiddleClick);
                     break;
 
                 case IpcMessageId.ExplorerActivated:

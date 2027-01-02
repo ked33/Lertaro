@@ -26,6 +26,37 @@ public sealed class QuickNavigationRootMenuTests
         QuickNavigationRootMenu.Populate(menu, new(), default, [new(new Provider(), items)], () => true);
 
     [StaTestMethod]
+    public void LateGroupsFillTheirOriginalPositionsWithoutRebindingTheVisibleRows()
+    {
+        var menu = new QuickNavigationSurface();
+        var result = new AppSearchResult();
+        var provider = new Provider();
+        var pending = new QuickNavigationProviderSession.Group(provider, [], Pending: true);
+        QuickNavigationRootMenu.Populate(menu, result, default,
+            [pending, new(provider, [new() { Text = "Ready" }]), pending], () => true);
+        var first = (MenuItem)menu.Items[0];
+        var ready = (MenuItem)menu.Items[1];
+        var last = (MenuItem)menu.Items[2];
+        Assert.AreEqual(Visibility.Collapsed, first.Visibility);
+        Assert.AreEqual(Visibility.Collapsed, last.Visibility);
+        var binding = ((QuickNavigationRow)ready.DataContext).Execute;
+        menu.Trigger = new(0, 123, null, false);
+        QuickNavigationRootMenu.Populate(menu, result, menu.Trigger,
+            [new(provider, [new() { Text = "After" }])], () => true, last);
+        QuickNavigationRootMenu.Populate(menu, result, menu.Trigger,
+            [new(provider, [new() { Text = "Before" }, new() { IsSeparator = true }])], () => true, first);
+
+        Assert.AreEqual("Before", ((TextBlock)((MenuItem)menu.Items[0]).Header).Text);
+        Assert.AreEqual(Visibility.Visible, ((Separator)menu.Items[1]).Visibility);
+        Assert.AreSame(ready, menu.Items[2]);
+        Assert.AreSame(binding, ((QuickNavigationRow)ready.DataContext).Execute);
+        Assert.AreEqual("After", ((TextBlock)((MenuItem)menu.Items[3]).Header).Text);
+        Assert.AreEqual((nint)123, menu.Trigger.ActiveHwnd);
+        Assert.IsTrue(QuickNavigationRootMenu.TryReset(menu));
+        Assert.AreEqual(default(QuickNavTriggerContext), menu.Trigger);
+    }
+
+    [StaTestMethod]
     public void Reuse_DropsSessionDelegatesAndRebindsLabelShortcutAndEnabledState()
     {
         var menu = new QuickNavigationSurface { Tag = new System.Drawing.Point(40, 80) };
@@ -116,6 +147,14 @@ public sealed class QuickNavigationRootMenuTests
         Assert.AreSame(first, menu.Items[0]);
         Assert.AreNotSame(second, menu.Items[1]);
         Assert.IsNull(((MenuItem)menu.Items[1]).Tag);
+    }
+
+    [StaTestMethod]
+    public void Reset_SkipsUnshownDeferredRowsWithPendingCallbacks()
+    {
+        var menu = new QuickNavigationSurface();
+        Populate(menu, new DynamicMenuItem { LoadDeferredItem = _ => Task.FromResult<DynamicMenuItem?>(null) });
+        Assert.IsFalse(QuickNavigationRootMenu.TryReset(menu));
     }
 
     [StaTestMethod]

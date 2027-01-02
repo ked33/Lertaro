@@ -10,7 +10,11 @@ namespace Lertaro.App.Services.ShellMenu.QuickNav;
 internal sealed class QuickNavigationSurface : MenuBase
 {
     internal event RoutedEventHandler? Opened;
+    internal bool HasPendingOpenHandlers => Opened != null;
     internal event RoutedEventHandler? Closed;
+
+    // Populated at the actual press, after a parked root may already have been laid out.
+    internal QuickNavTriggerContext Trigger { get; set; }
 
     internal QuickNavigationSurface()
     {

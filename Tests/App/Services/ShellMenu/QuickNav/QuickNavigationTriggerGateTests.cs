@@ -25,6 +25,19 @@ public sealed class QuickNavigationTriggerGateTests
     }
 
     [TestMethod]
+    public void ConfirmedArkeHitBelongsOnlyToTheConsumedWindowAndProcess()
+    {
+        var hit = new Core.Wire.MiddleClickInfo(10, 11, 42, 7);
+        Assert.IsTrue(QuickNavigationTriggerGate.MatchesConfirmedHit(hit, 42, 7));
+        Assert.IsFalse(QuickNavigationTriggerGate.MatchesConfirmedHit(hit, 43, 7));
+        Assert.IsFalse(QuickNavigationTriggerGate.MatchesConfirmedHit(hit, 42, 8));
+        Assert.IsFalse(QuickNavigationTriggerGate.MatchesConfirmedHit(default, 42, 7));
+        Assert.IsFalse(QuickNavigationTriggerGate.MatchesConfirmedHit(new(10, 9, 42, 7), 42, 7));
+        Assert.IsFalse(QuickNavigationTriggerGate.MatchesConfirmedHit(new(0, 9, 42, 7), 42, 7));
+        Assert.IsFalse(QuickNavigationTriggerGate.MatchesConfirmedHit(new(10, 11, 0, 0), 0, 0));
+    }
+
+    [TestMethod]
     public void FileManagerHostRecognitionDoesNotDependOnInlineSearchBeingEnabled()
     {
         // CanHandle deliberately represents the EnableInlineSearch setting, while Quick Navigation has

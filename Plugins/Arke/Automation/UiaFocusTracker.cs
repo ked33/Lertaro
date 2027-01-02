@@ -44,11 +44,15 @@ internal static class UiaFocusTracker
     {
         try
         {
+            // Fetch the control type with each node, including raw AccessKit ancestors.
+            var request = new CacheRequest { TreeFilter = System.Windows.Automation.Automation.RawViewCondition };
+            request.Add(AutomationElement.ControlTypeProperty);
+            using var scope = request.Activate();
             var element = AutomationElement.FromPoint(new System.Windows.Point(screenX, screenY));
             for (var current = element; current != null;
-                 current = TreeWalker.RawViewWalker.GetParent(current))
+                 current = TreeWalker.RawViewWalker.GetParent(current, request))
             {
-                if (IsFileListControlType(current.Current.ControlType)) return true;
+                if (IsFileListControlType(current.Cached.ControlType)) return true;
             }
         }
         catch (Exception ex) when (ex is ElementNotAvailableException or InvalidOperationException

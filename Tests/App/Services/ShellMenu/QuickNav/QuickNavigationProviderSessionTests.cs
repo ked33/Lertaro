@@ -12,17 +12,140 @@ public sealed class QuickNavigationProviderSessionTests
     private sealed class Provider(string name) : IQuickNavigationProvider
     {
         public string GroupName => name;
+        public bool CanPrepareRoot { get; init; }
         internal int Clears;
+        internal int Reads;
+        internal string? Directory;
         internal Action? OnRead;
         public bool CanProvide(ISearchResult result) => true;
         public IEnumerable<DynamicMenuItem> GetMenuItems(ISearchResult result, IntPtr hMenu)
         {
+            Reads++;
+            Directory = result.ContextDirectory;
             OnRead?.Invoke();
             yield return new() { Text = name };
         }
 
         public void ClearSession() => Clears++;
         public void ExecuteCommand(ISearchResult result, uint commandId, IntPtr ownerHwnd) { }
+    }
+
+    [TestMethod]
+    public async Task PreparedRootsReuseHandlesAndBindTheActualDirectoryBeforeDeferredReads()
+    {
+        var folders = new Provider("Folders") { CanPrepareRoot = true };
+        var commands = new Provider("Run here");
+        var session = new QuickNavigationProviderSession([commands, folders]);
+        var result = session.CreateResult();
+        try
+        {
+            var groups = await session.LoadAsync(result, prepare: true);
+            Assert.IsTrue(groups[0]!.Pending);
+            Assert.AreEqual(0, commands.Reads);
+            Assert.IsFalse(QuickNavigationProviderSession.IsCurrent(commands, result));
+            Assert.IsFalse(groups[1]!.Pending);
+            Assert.IsTrue(QuickNavigationProviderSession.IsCurrent(folders, result));
+            Assert.IsTrue(session.Matches([commands, folders]));
+            Assert.IsFalse(session.Matches([folders, commands]));
+            Assert.IsFalse(session.Matches([new Provider("Run here"), folders]));
+            Assert.IsFalse(session.Matches([folders]));
+
+            session.Bind(result, @"\\server\share\work", () => throw new InvalidOperationException());
+            var late = await session.FinishGroupAsync(0);
+            Assert.AreSame(commands, late!.Provider);
+            Assert.AreEqual(@"\\server\share\work", commands.Directory);
+            Assert.AreEqual(commands.Directory, result.FullPath);
+            Assert.AreEqual("work", result.Name);
+            Assert.AreEqual(1, commands.Reads);
+            Assert.AreEqual(1, folders.Reads);
+        }
+        finally { await session.CloseAsync(); }
+        Assert.AreEqual(1, commands.Clears);
+        Assert.AreEqual(1, folders.Clears);
+    }
+
+    [TestMethod]
+    public async Task InFlightPreparationDoesNotHoldUpTheFirstUsableGroupOrRestartTheSlowOne()
+    {
+        using var release = new ManualResetEventSlim();
+        var slow = new Provider("Slow") { CanPrepareRoot = true, OnRead = () => release.Wait(TimeSpan.FromSeconds(10)) };
+        var fast = new Provider("Fast") { CanPrepareRoot = true };
+        var session = new QuickNavigationProviderSession([slow, fast]);
+        var result = new AppSearchResult();
+        try
+        {
+            var preparing = session.LoadAsync(result, prepare: true);
+            var page = await session.FirstPageAsync(result).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.IsFalse(preparing.IsCompleted);
+            Assert.IsTrue(page[0]!.Pending);
+            Assert.AreSame(fast, page[1]!.Provider);
+            release.Set();
+            var complete = await preparing;
+            Assert.AreSame(complete[1], page[1]);
+            Assert.AreSame(complete[0], await session.FinishGroupAsync(0));
+            Assert.AreEqual(1, slow.Reads);
+            Assert.AreEqual(1, fast.Reads);
+        }
+        finally { release.Set(); await session.CloseAsync(); }
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task MissingDirectoryOnlyDelaysContextProvidersAndClosedMenusIgnoreTheReply(bool close)
+    {
+        using var release = new ManualResetEventSlim();
+        var commands = new Provider("Context");
+        var folders = new Provider("Folders") { CanPrepareRoot = true };
+        var session = new QuickNavigationProviderSession([commands, folders]);
+        var result = new AppSearchResult();
+        try
+        {
+            session.Bind(result, null, () =>
+            {
+                release.Wait(TimeSpan.FromSeconds(10));
+                return @"D:\Clicked";
+            });
+            var page = await session.FirstPageAsync(result).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.IsTrue(page[0]!.Pending);
+            Assert.AreSame(folders, page[1]!.Provider);
+            var pending = session.FinishGroupAsync(0);
+            Assert.IsFalse(pending.IsCompleted);
+            if (close) await session.CloseAsync();
+            release.Set();
+            var group = await pending.WaitAsync(TimeSpan.FromSeconds(5));
+            if (close)
+            {
+                Assert.IsNull(group);
+                Assert.AreEqual(0, commands.Reads);
+                Assert.AreEqual("", result.ContextDirectory);
+            }
+            else
+            {
+                Assert.AreSame(commands, group!.Provider);
+                Assert.AreEqual(@"D:\Clicked", commands.Directory);
+                Assert.AreEqual(1, commands.Reads);
+            }
+        }
+        finally { release.Set(); await session.CloseAsync(); }
+    }
+
+    [TestMethod]
+    public async Task OnlyContextProvidersStillProduceARealFirstPage()
+    {
+        var provider = new Provider("Only");
+        var session = new QuickNavigationProviderSession([provider]);
+        var result = new AppSearchResult();
+        try
+        {
+            await session.LoadAsync(result, prepare: true);
+            Assert.AreEqual(0, provider.Reads);
+            var group = Assert.ContainsSingle(await session.FirstPageAsync(result));
+            Assert.AreSame(provider, group!.Provider);
+            Assert.IsFalse(group.Pending);
+            Assert.AreEqual(1, provider.Reads);
+        }
+        finally { await session.CloseAsync(); }
     }
 
     [TestMethod]

@@ -32,6 +32,7 @@ public sealed class QuickNavigationRootPreparationTests
                 OpenedFolderPathsLoader = () => { captures++; return Task.FromResult<IReadOnlyList<string>>([@"C:\Fresh"]); }
             };
             var provider = new Provider();
+            Assert.IsTrue(provider.CanPrepareRoot);
             var items = provider.GetMenuItems(result, IntPtr.Zero).ToArray();
             Assert.AreEqual(0, captures);
             Assert.IsTrue(items.All(item => item.LoadDeferredItem == null));

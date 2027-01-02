@@ -24,6 +24,13 @@ public interface IQuickNavigationProvider : IPluginComponent
     /// <summary>Whether Quick Navigation renders this provider's group header.</summary>
     bool ShowGroupHeader => true;
 
+    /// <summary>
+    /// Opt in only when the root can be prepared without a target window or directory.
+    /// The host binds the actual directory before interaction. Each prepared root belongs
+    /// to one session and may be discarded without being shown.
+    /// </summary>
+    bool CanPrepareRoot => false;
+
     /// <summary>The display name of the provider.</summary>
     string IPluginComponent.Name => GroupName;
 

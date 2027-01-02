@@ -19,6 +19,9 @@ public class CustomCommandsQuickNavProvider : IQuickNavigationProvider
     }
     public string GroupName => TranslationService.Get("CustomCommands_PluginName");
 
+    // LoadQuickNavCommands excludes commands that require a directory.
+    public bool CanPrepareRoot => true;
+
     // Handle -> the submenu path segments already consumed to reach that node (e.g. ["a", "b"] for a
     // submenu opened by drilling into "a" then "b"). Root level is IntPtr.Zero, never allocated here.
     private readonly Dictionary<IntPtr, string[]> _nodeMap = new();
@@ -61,7 +64,8 @@ public class CustomCommandsQuickNavProvider : IQuickNavigationProvider
                     Text = !string.IsNullOrEmpty(cmd.Title) ? cmd.Title : cmd.Keyword,
                     HBitmapItem = QuickNavIcon.GetCommandHBitmap(cmd.Icon),
                     IsDisabled = cmd.UseCurrentDirectory && (string.IsNullOrWhiteSpace(directory) || !_directoryExists(directory)),
-                    OnExecute = () => _run(capturedCmd, directory)
+                    // A prepared root has no directory until the host binds this one-shot result.
+                    OnExecute = () => _run(capturedCmd, directory.Length == 0 ? result.ContextDirectory : directory)
                 };
                 continue;
             }

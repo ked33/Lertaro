@@ -57,11 +57,21 @@ internal sealed class MenuHelperWindow : Window, ITransientHostWindow
         };
     }
 
-    internal static MenuHelperWindow Prewarm(QuickNavigationSurface menu)
+    internal static MenuHelperWindow Prewarm(QuickNavigationSurface menu, Point origin)
     {
         var window = _shared ??= new MenuHelperWindow();
-        window._scroll.Content = menu;
+        if (!ReferenceEquals(window._scroll.Content, menu)) window._scroll.Content = menu;
+        // Measure against the likely monitor while parked. Recheck at the press for
+        // mixed-DPI setups and work-area changes without invalidating equal dimensions.
+        window._origin = origin;
+        var area = Screen.FromPoint(origin).WorkingArea;
+        var scale = InlineCardSpace.DpiScaleFor(InlineCardSpace.MonitorForPoint(origin));
+        var height = area.Height / scale.Y;
+        var width = area.Width / scale.X;
+        if (window.MaxHeight != height) window.MaxHeight = height;
+        if (window.MaxWidth != width) window.MaxWidth = width;
         if (!window.IsVisible) window.Show();
+        window.UpdateLayout();
         return window;
     }
 
@@ -71,19 +81,15 @@ internal sealed class MenuHelperWindow : Window, ITransientHostWindow
             _shared._scroll.Content = null;
     }
 
-    internal static MenuHelperWindow Acquire(QuickNavigationSurface menu, int physicalX, int physicalY)
+    internal static MenuHelperWindow Acquire(QuickNavigationSurface menu, int physicalX, int physicalY, QuickNavigationTiming? timing)
     {
         var foreground = ExplorerNativeHooks.GetForegroundWindow();
-        var window = Prewarm(menu);
+        var window = Prewarm(menu, new Point(physicalX, physicalY));
         if (foreground != IntPtr.Zero && foreground != HandleIfCreated)
             window._returnFocusTo = foreground;
-        window._origin = new Point(physicalX, physicalY);
-        var area = Screen.FromPoint(window._origin).WorkingArea;
-        var scale = InlineCardSpace.DpiScaleFor(InlineCardSpace.MonitorForPoint(window._origin));
-        window.MaxHeight = area.Height / scale.Y;
-        window.MaxWidth = area.Width / scale.X;
-        window.UpdateLayout();
+        timing?.Mark("layout");
         window.Place(activate: true);
+        timing?.Mark("position");
         return window;
     }
 

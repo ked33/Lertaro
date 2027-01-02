@@ -4,12 +4,13 @@ using Lertaro.App.Views.InlineSearchWindow.Helpers;
 using Lertaro.Core;
 using Lertaro.Core.Hook;
 using Lertaro.Core.Hook.Ipc;
+using Lertaro.Core.Wire;
 using Lertaro.PluginSdk.Abstractions.Plugins.WindowAdapters;
 
 namespace Lertaro.App.Services.ShellMenu.QuickNav;
 
-// Evaluates Quick Navigation eligibility on ShellThread (STA), then dispatches menu display to the WPF UI
-// thread.
+// A consumed Arke press already passed the hook's point test. Other hosts still
+// use ShellThread for eligibility before returning to the WPF dispatcher.
 internal static class QuickNavigationHookHandlers
 {
     private static int _triggerGeneration;
@@ -17,7 +18,7 @@ internal static class QuickNavigationHookHandlers
     public static void AttachTo(HookIpcClient hookClient, Dispatcher dispatcher)
     {
         hookClient.OnMouseDoubleClick += (x, y, view) => HandleDoubleClick(dispatcher, x, y, view);
-        hookClient.OnMouseMiddleClick += (x, y, foreground) => HandleMiddleClick(dispatcher, x, y, foreground);
+        hookClient.OnMouseMiddleClick += (x, y, foreground, info) => HandleMiddleClick(dispatcher, x, y, foreground, info);
     }
 
     private static void HandleDoubleClick(Dispatcher dispatcher, int x, int y, IntPtr view)
@@ -28,20 +29,85 @@ internal static class QuickNavigationHookHandlers
             QueueTrigger(dispatcher, x, y, MouseTriggerType.DoubleClick, generation, view);
     }
 
-    private static void HandleMiddleClick(Dispatcher dispatcher, int x, int y, IntPtr foregroundAtPress)
+    private static void HandleMiddleClick(Dispatcher dispatcher, int x, int y, IntPtr foregroundAtPress, MiddleClickInfo info)
     {
         var generation = Interlocked.Increment(ref _triggerGeneration);
+        var timing = QuickNavigationTiming.Start(info);
         var insideApp = InlineSearchWindowNativeMethods.IsPointInsideWindow(x, y);
         var view = InlineSearchWindowNativeMethods.WindowFromPoint(new() { x = x, y = y });
         _ = dispatcher.BeginInvoke(() =>
         {
+            timing?.Mark("dispatch");
             if (QuickNavigationMenu.ConsumeMiddleClick(x, y, insideApp, foregroundAtPress)) return;
             if (generation != Volatile.Read(ref _triggerGeneration)) return;
             var settings = UserSettings.Load();
-            if (settings.Hotkeys.QuickNavTriggerOnMiddleClick)
-                QueueTrigger(dispatcher, x, y, MouseTriggerType.MiddleClick, generation, view, foregroundAtPress,
-                    settings.ShowHoveredFolderInQuickNav);
+            if (!settings.Hotkeys.QuickNavTriggerOnMiddleClick) return;
+            if (info.ArkeWindow != 0)
+            {
+                _ = ShowConfirmedArkeAsync(x, y, view, foregroundAtPress, generation, info, timing);
+                return;
+            }
+            // A timed-out or rejected Arke press already went to the host. Only a legacy
+            // hook needs the old point check. Menu dismissal above applies to both.
+            if (info.Started != 0 && AppNativeHelper.GetClassNameOfWindow(view).Equals("ArkeWindow", StringComparison.OrdinalIgnoreCase))
+                return;
+            QueueTrigger(dispatcher, x, y, MouseTriggerType.MiddleClick, generation, view, foregroundAtPress,
+                settings.ShowHoveredFolderInQuickNav);
         });
+    }
+
+    private static async Task ShowConfirmedArkeAsync(int x, int y, nint view, nint foregroundAtPress,
+        int generation, MiddleClickInfo info, QuickNavigationTiming? timing)
+    {
+        try
+        {
+            var tracker = InlineSearchManager.Instance.ExplorerTracker;
+            bool SamePress()
+            {
+                if (generation != Volatile.Read(ref _triggerGeneration)
+                    || view != InlineSearchWindowNativeMethods.WindowFromPoint(new() { x = x, y = y })) return false;
+                ExplorerNativeHooks.GetWindowThreadProcessId(view, out var pid);
+                return QuickNavigationTriggerGate.MatchesConfirmedHit(info, view, pid);
+            }
+
+            if (!SamePress()) return;
+            var click = new QuickNavMiddleClickActivation.ClickTarget(view,
+                ProcessNameResolver.GetNameWithoutExtension(info.ArkeProcess), AppNativeHelper.GetClassNameOfWindow(view));
+            if (!click.IsArke || QuickNavigationTriggerGate.FindFileManagerAdapter(
+                    PluginSdk.Registries.InlineSearchAdapterRegistry.GetAdapters(), view, click.ClassName, click.ProcessName)
+                is not IQuickNavigationTabAdapter { QuickNavigationEnabled: true } adapter) return;
+
+            var foreground = ExplorerNativeHooks.GetForegroundWindow();
+            if (foreground != view)
+            {
+                if (!SamePress() || !QuickNavMiddleClickActivation.ShouldActivate(click, click.ClassName, true,
+                        foregroundAtPress, foreground) || !ExplorerNativeHooks.SetForegroundWindow(view)) return;
+                // Cross-thread activation can complete after SetForegroundWindow returns.
+                // Wait only for the HWND, never for a directory or an unrelated foreground.
+                var deadline = Environment.TickCount64 + QuickNavMiddleClickActivation.WaitMs;
+                while ((foreground = ExplorerNativeHooks.GetForegroundWindow()) != view)
+                {
+                    if ((foreground != 0 && foreground != foregroundAtPress)
+                        || !SamePress() || Environment.TickCount64 >= deadline) return;
+                    await Task.Delay(QuickNavMiddleClickActivation.PollMs);
+                }
+                timing?.Mark("activate");
+            }
+
+            // Activation and path updates are separate IPC messages. Identical folders may
+            // produce no second path event at all. Never borrow another window's directory.
+            var folder = view == foregroundAtPress && tracker.ActiveHwnd == view ? tracker.ActivePath : null;
+            bool Current() => SamePress() && ExplorerNativeHooks.GetForegroundWindow() == view
+                && (tracker.ActiveHwnd != view || !tracker.IsActiveWindowDialog)
+                && (string.IsNullOrEmpty(folder) || IsSameContext(view, folder, tracker.ActiveHwnd, tracker.ActivePath));
+
+            timing?.Mark("host");
+            QuickNavigationMenu.ShowArke(x, y, view, adapter, folder, Current, timing);
+        }
+        catch (Exception ex)
+        {
+            Logger.Log($"[QuickNavigation] Arke activation failed: {ex.Message}", LogLevel.Warn);
+        }
     }
 
     private static void QueueTrigger(Dispatcher dispatcher, int x, int y, MouseTriggerType triggerType, int generation,

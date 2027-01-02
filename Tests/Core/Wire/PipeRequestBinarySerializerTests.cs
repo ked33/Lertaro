@@ -88,6 +88,24 @@ public sealed class PipeRequestBinarySerializerTests
     }
 
     [TestMethod]
+    public async Task MiddleClickPreservesTheHitAndTimingWithoutConsumingTheNextFrame()
+    {
+        using var stream = new MemoryStream();
+        var click = new MiddleClickInfo(100, 150, 0x123456789L, 42);
+        await PipeRequestBinarySerializer.WriteMessageAsync(stream, new IpcMessage
+        {
+            Id = IpcMessageId.MouseMiddleClick, Hwnd = 7, MouseX = -50, MouseY = 80, MiddleClick = click
+        });
+        await PipeRequestBinarySerializer.WriteMessageAsync(stream, new IpcMessage { Id = IpcMessageId.Stop });
+        stream.Position = 0;
+
+        var message = await PipeRequestBinarySerializer.ReadMessageAsync(stream);
+        Assert.AreEqual(click, message.MiddleClick);
+        Assert.AreEqual(7L, message.Hwnd);
+        Assert.AreEqual(IpcMessageId.Stop, (await PipeRequestBinarySerializer.ReadMessageAsync(stream)).Id);
+    }
+
+    [TestMethod]
     public async Task ReadMessageAsync_LegacyMiddleClickWithoutForeground_PreservesNextFrame()
     {
         using var stream = new MemoryStream();
@@ -110,6 +128,7 @@ public sealed class PipeRequestBinarySerializerTests
         Assert.AreEqual(-80, click.MouseX);
         Assert.AreEqual(45, click.MouseY);
         Assert.AreEqual(0L, click.Hwnd);
+        Assert.AreEqual(default(MiddleClickInfo), click.MiddleClick);
         Assert.AreEqual(IpcMessageId.Stop, next.Id);
     }
 

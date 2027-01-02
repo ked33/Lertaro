@@ -36,6 +36,22 @@ public sealed class CustomCommandsQuickNavProviderTests
     }
 
     [STATestMethod]
+    public void PreparedCommandUsesTheDirectoryBoundToItsOwnResult()
+    {
+        Configure(false);
+        string? launchedIn = null;
+        var provider = new CustomCommandsQuickNavProvider((_, directory) => launchedIn = directory,
+            _ => throw new InvalidOperationException("Preparing commands must not probe any directory."));
+        Assert.IsTrue(provider.CanPrepareRoot);
+        var context = new Context();
+        var item = Assert.ContainsSingle(provider.GetMenuItems(context, IntPtr.Zero));
+        context.ContextDirectory = @"D:\Clicked";
+        provider.ClearSession();
+        item.OnExecute!();
+        Assert.AreEqual(@"D:\Clicked", launchedIn);
+    }
+
+    [STATestMethod]
     [DataRow(true)]
     [DataRow(false)]
     public void MissingDirectory_DisablesOnlyCommandsThatRequireIt(bool current)

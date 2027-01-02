@@ -123,6 +123,9 @@ public interface IInlineSearchAdapter : IPluginComponent
 /// Called off the App UI thread with the original host window and a resolved filesystem path.</summary>
 public interface IQuickNavigationTabAdapter : IInlineSearchAdapter
 {
+    /// <summary>Recheck the App's current preference after a hit test in the Hook process.</summary>
+    bool QuickNavigationEnabled => true;
+
     bool OpenQuickNavItem(IntPtr hwnd, string path, bool isDirectory, bool newTab);
 }
 

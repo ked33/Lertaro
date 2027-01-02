@@ -77,8 +77,13 @@ public enum IpcMessageId : byte
     SetQuickNavigationActive = 51
 }
 
+// A zero start timestamp denotes a legacy sender. New senders report a window only
+// when the hook verified and consumed this particular Arke press.
+public readonly record struct MiddleClickInfo(long Started, long Tested, long ArkeWindow, uint ArkeProcess);
+
 public struct IpcMessage
 {
+    public MiddleClickInfo MiddleClick { get; set; }
     public IpcMessageId Id { get; set; }
     public uint ProcessId { get; set; }
     public bool BoolVal { get; set; }

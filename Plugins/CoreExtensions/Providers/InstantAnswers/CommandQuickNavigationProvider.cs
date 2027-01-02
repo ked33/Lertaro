@@ -17,6 +17,8 @@ public sealed class CommandQuickNavigationProvider : IQuickNavigationProvider
         _directoryExists = directoryExists;
     }
     public string GroupName => TranslationService.Get("Command_Name");
+    // When enabled, Run Here needs the actual directory and its availability.
+    public bool CanPrepareRoot => !CommandSettings.ShowInQuickNav;
     public bool CanProvide(ISearchResult result) => CommandSettings.ShowInQuickNav;
     public IEnumerable<DynamicMenuItem> GetMenuItems(ISearchResult result, IntPtr hMenu)
     {

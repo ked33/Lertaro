@@ -113,6 +113,13 @@ public static class PipeRequestBinarySerializer
                 writer.Write(msg.MouseX);
                 writer.Write(msg.MouseY);
                 if (msg.Id != IpcMessageId.MouseClick) writer.Write(msg.Hwnd);
+                if (msg.Id == IpcMessageId.MouseMiddleClick && msg.MiddleClick.Started != 0)
+                {
+                    writer.Write(msg.MiddleClick.Started);
+                    writer.Write(msg.MiddleClick.Tested);
+                    writer.Write(msg.MiddleClick.ArkeWindow);
+                    writer.Write(msg.MiddleClick.ArkeProcess);
+                }
                 break;
 
             case IpcMessageId.ExplorerActivated:
@@ -254,6 +261,8 @@ public static class PipeRequestBinarySerializer
                 msg.MouseY = reader.ReadInt32();
                 if (msg.Id != IpcMessageId.MouseClick && reader.BaseStream.Position < reader.BaseStream.Length)
                     msg.Hwnd = reader.ReadInt64();
+                if (msg.Id == IpcMessageId.MouseMiddleClick && reader.BaseStream.Position < reader.BaseStream.Length)
+                    msg.MiddleClick = new(reader.ReadInt64(), reader.ReadInt64(), reader.ReadInt64(), reader.ReadUInt32());
                 break;
 
             case IpcMessageId.ExplorerActivated:

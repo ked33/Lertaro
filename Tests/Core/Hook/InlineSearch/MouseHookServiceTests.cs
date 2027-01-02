@@ -20,16 +20,19 @@ public sealed class MouseHookServiceTests
         };
         var probes = 0;
         var notifications = 0;
-        service.OnMouseMiddleClick += (x, y, foreground) =>
+        service.OnMouseMiddleClick += (x, y, foreground, click) =>
         {
             Assert.AreEqual((-50, 21, (nint)7), (x, y, foreground));
+            Assert.AreEqual(consumed ? 42L : 0L, click.ArkeWindow);
+            Assert.AreEqual(consumed ? 8u : 0u, click.ArkeProcess);
+            Assert.IsGreaterThanOrEqualTo(click.Started, click.Tested);
             notifications++;
         };
 
         Assert.AreEqual(consumed, service.MiddleDown(-50, 21, 7, (x, y) =>
         {
             probes++;
-            return listHit && x == -50 && y == 21;
+            return listHit && x == -50 && y == 21 ? ((nint)42, 8u) : default;
         }));
         Assert.AreEqual(consumed, service.MiddleUp());
         Assert.IsFalse(service.MiddleUp());
@@ -42,11 +45,11 @@ public sealed class MouseHookServiceTests
     {
         var connected = true;
         using var service = new MouseHookService { MiddleClickEnabled = () => connected };
-        service.OnMouseMiddleClick += (_, _, _) => { };
+        service.OnMouseMiddleClick += (_, _, _, click) => Assert.AreEqual(0L, click.ArkeWindow);
         Assert.IsFalse(service.MiddleDown(1, 2, 7, (_, _) =>
         {
             connected = false;
-            return true;
+            return (1, 42u);
         }));
         Assert.IsFalse(service.MiddleUp());
     }
@@ -55,12 +58,12 @@ public sealed class MouseHookServiceTests
     public void AStoppedHookOrNewPressCannotConsumeAnUnrelatedRelease()
     {
         using var service = new MouseHookService { MiddleClickEnabled = () => true };
-        Assert.IsFalse(service.MiddleDown(1, 2, 7, (_, _) => true));
-        service.OnMouseMiddleClick += (_, _, _) => { };
-        Assert.IsTrue(service.MiddleDown(1, 2, 7, (_, _) => true));
-        Assert.IsFalse(service.MiddleDown(9, 8, 7, (_, _) => false));
+        Assert.IsFalse(service.MiddleDown(1, 2, 7, (_, _) => (1, 42u)));
+        service.OnMouseMiddleClick += (_, _, _, _) => { };
+        Assert.IsTrue(service.MiddleDown(1, 2, 7, (_, _) => (1, 42u)));
+        Assert.IsFalse(service.MiddleDown(9, 8, 7, (_, _) => default));
         Assert.IsFalse(service.MiddleUp());
-        Assert.IsTrue(service.MiddleDown(1, 2, 7, (_, _) => true));
+        Assert.IsTrue(service.MiddleDown(1, 2, 7, (_, _) => (1, 42u)));
         service.Stop();
         Assert.IsFalse(service.MiddleUp());
     }
