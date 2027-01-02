@@ -55,6 +55,8 @@ public sealed class FolderMenuItemTests
         });
         var parent = new FolderMenuItem(root) { Header = "Folder" };
         parent.Bind(@"C:\folder", true);
+        Assert.AreSame(root.FindResource(typeof(MenuItem)), parent.Style);
+        Assert.AreSame(root.FindResource("QuickNavFolderPanel"), parent.ItemsPanel);
         root.Items.Add(parent);
         var host = new Popup { Child = root };
         void Layout() => root.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);

@@ -33,9 +33,12 @@ internal sealed class FolderMenuItem : MenuItem
     internal FolderMenuItem(QuickNavigationSurface menu)
     {
         _menu = menu;
+        // Resolve from the owning surface before adding this row to the tree.
+        // A dynamic Style reference can re-enter WPF style invalidation during
+        // attachment and recycling. The style's theme brushes stay dynamic.
+        if (menu.TryFindResource(typeof(MenuItem)) is Style style) Style = style;
+        if (menu.TryFindResource("QuickNavFolderPanel") is ItemsPanelTemplate panel) ItemsPanel = panel;
         _binding = new(this, menu, true);
-        SetResourceReference(StyleProperty, typeof(MenuItem));
-        SetResourceReference(ItemsPanelProperty, "QuickNavFolderPanel");
         VirtualizingPanel.SetIsVirtualizing(this, true);
         VirtualizingPanel.SetVirtualizationMode(this, VirtualizationMode.Recycling);
         VirtualizingPanel.SetCacheLengthUnit(this, VirtualizationCacheLengthUnit.Item);
