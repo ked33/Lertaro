@@ -112,7 +112,7 @@ internal static class MenuBuilderContentExtensions
                 IsPinnedToTop = true,
                 Text = TranslationService.Get("FolderCascader_HoveredFolder"),
                 HasSubMenu = true,
-                SubMenuHandle = provider.AllocateHandle(hoveredFolder), IsPathAvailable = true
+                SubMenuHandle = provider.AllocateHandle(hoveredFolder), BrowseDirectory = hoveredFolder, IsPathAvailable = true
             });
         }
 
@@ -150,7 +150,7 @@ internal static class MenuBuilderContentExtensions
                 {
                     Text = MenuBuilder.GetDisplayName(rpath, ""),
                     HasSubMenu = true,
-                    SubMenuHandle = provider.AllocateHandle(rpath), IsPathAvailable = true,
+                    SubMenuHandle = provider.AllocateHandle(rpath), BrowseDirectory = rpath, IsPathAvailable = true,
                     HBitmapItem = IntPtr.Zero
                 });
             }
@@ -182,7 +182,7 @@ internal static class MenuBuilderContentExtensions
             {
                 Text = MenuBuilder.GetDisplayName(path, ""),
                 HasSubMenu = true,
-                SubMenuHandle = provider.AllocateHandle(path), IsPathAvailable = true
+                SubMenuHandle = provider.AllocateHandle(path), BrowseDirectory = path, IsPathAvailable = true
             });
         }
         return items;
@@ -240,7 +240,7 @@ internal static class MenuBuilderContentExtensions
                 {
                     Text = MenuBuilder.GetDisplayName(rawPath, favItem.Name),
                     HasSubMenu = true,
-                    SubMenuHandle = provider.AllocateHandle(favPath), IsPathAvailable = true,
+                    SubMenuHandle = provider.AllocateHandle(favPath), BrowseDirectory = favPath, IsPathAvailable = true,
                     HBitmapItem = IntPtr.Zero
                 });
             }

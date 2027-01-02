@@ -93,19 +93,10 @@ internal static class QuickNavigationMenuContentExtensions
         };
     }
 
-    // Caps how wide a single cascading-menu row's own text is allowed to grow before it starts
-    // scrolling instead -- without this, a long file/folder name (see GitHub issue #184: a level-3
-    // Explorer folder with a long name) made the whole QuickNavigationSurface/Popup auto-size to fit it, dragging
-    // every OTHER row's column out just as wide. Chosen to comfortably fit a typical folder name at this
-    // menu's own FontSize (13, see Menu.xaml) without still feeling like a Listary-style cramped fixed
-    // width -- not user-configurable, matching how every other row metric in this menu is a fixed value.
+    // Keep long paths from forcing all ancestor menus to grow. Only highlighted
+    // rows need the scrolling header and marquee listeners.
     private const double MaxItemTextWidth = 220;
 
-    // ScrollViewer clips the TextBlock to MaxItemTextWidth without a visible scrollbar -- the same
-    // container shape DataTemplates.xaml's own search-result rows already use for MarqueeBehavior, just
-    // built in code here since this menu has no XAML template of its own. TextTrimming stays None: the
-    // marquee is what reveals the rest of an overflowing name (on hover/keyboard-highlight), not an
-    // ellipsis, which would defeat the point of scrolling to it at all.
     internal static System.Windows.Controls.ScrollViewer CreateItemHeader(string text)
     {
         var textBlock = new System.Windows.Controls.TextBlock
@@ -158,21 +149,32 @@ internal static class QuickNavigationMenuContentExtensions
         if (item.IsHeader) return CreateHeaderMenuItem(item.Text, item.OnExecute, null, contextMenu);
 
         var hasChildren = item.HasSubMenu && item.SubMenuHandle != IntPtr.Zero;
+        var folder = hasChildren && FolderMenuItem.CanBrowse(item);
         var menuItem = existing?.DataContext is QuickNavigationRow prior && prior.HasChildren == hasChildren
-            ? existing : new MenuItem();
+            && (existing is FolderMenuItem) == folder ? existing
+            : folder ? new FolderMenuItem(contextMenu) : new MenuItem();
         var row = menuItem.DataContext as QuickNavigationRow ?? new QuickNavigationRow(menuItem, contextMenu, hasChildren);
-        menuItem.IsEnabled = menuItem.Focusable = !item.IsDisabled;
-
-        var itemPath = hasChildren
+        var itemPath = folder ? item.BrowseDirectory : hasChildren
             ? QuickNavigationPathResolver.TryResolveSubMenuPath(provider, item.SubMenuHandle)
             : QuickNavigationPathResolver.TryResolveCommandPath(provider, item.CommandId);
-        if (hasChildren)
+        if (menuItem is FolderMenuItem directory)
+            directory.Bind(itemPath!, true);
+        else if (hasChildren)
         {
             ((MenuItem)menuItem.Items[0]).Header = TranslationService.Get("QuickNav_Loading");
             row.LoadChildren = () => _ = QuickNavigationSubMenuLoader.EnsureLoadedAsync(menuItem, result, item, provider, contextMenu);
         }
 
         row.SetIcon(menuItem, item, itemPath);
+        BindActions(menuItem, row, item, itemPath, contextMenu, enableRightClick,
+            () => PluginPerformanceMonitor.Measure(provider, () => provider.ExecuteCommand(result, item.CommandId, IntPtr.Zero)));
+        return menuItem;
+    }
+
+    internal static void BindActions(MenuItem menuItem, QuickNavigationRow row, DynamicMenuItem item,
+        string? itemPath, QuickNavigationSurface contextMenu, bool enableRightClick = true, Action? command = null)
+    {
+        menuItem.IsEnabled = menuItem.Focusable = !item.IsDisabled;
         var canNavigate = IsPathAvailable(item, itemPath);
 
         void TriggerAction(bool newTab)
@@ -210,7 +212,7 @@ internal static class QuickNavigationMenuContentExtensions
                     else if (!string.IsNullOrEmpty(itemPath))
                         QuickNavigationNavigator.NavigateOrOpen(itemPath, isDir: false, trigger);
                     else
-                        PluginPerformanceMonitor.Measure(provider, () => provider.ExecuteCommand(result, item.CommandId, IntPtr.Zero));
+                        command?.Invoke();
                 }
             }), System.Windows.Threading.DispatcherPriority.Background);
         }
@@ -239,8 +241,6 @@ internal static class QuickNavigationMenuContentExtensions
         row.Execute = TriggerAction;
         row.KeyDown = e => QuickNavigationMenuKeyHandler.HandlePreviewKeyDown(e, menuItem, item,
             contextMenu, itemPath, canNavigate, enableRightClick, triggerAction);
-
-        return menuItem;
     }
 
     internal static bool IsPathAvailable(DynamicMenuItem item, string? path, Func<string, bool>? check = null) =>

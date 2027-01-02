@@ -40,15 +40,6 @@ internal static class QuickNavigationSubMenuLoader
 
         if (continuation != null)
             AttachContinuationLoader(menuItem, continuation, result, provider, contextMenu);
-
-        // Refresh the open branch without toggling IsSubmenuOpen, which causes a flash.
-        await menuItem.Dispatcher.InvokeAsync(() =>
-        {
-            if (!contextMenu.IsOpen || !QuickNavigationProviderSession.IsCurrent(provider, result)) return;
-            menuItem.InvalidateMeasure();
-            menuItem.InvalidateArrange();
-            menuItem.UpdateLayout();
-        }, DispatcherPriority.Loaded);
     }
 
     private static void AddItems(MenuItem menuItem, IEnumerable<DynamicMenuItem> items, ISearchResult result, IQuickNavigationProvider provider, QuickNavigationSurface contextMenu)

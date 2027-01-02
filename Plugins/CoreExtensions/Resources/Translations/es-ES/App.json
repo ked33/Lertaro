@@ -780,6 +780,7 @@
   "Plugins_TypeDesc_IDynamicActionProvider": "Proveedor de acciones dinámicas: Carga acciones del menú contextual dinámicamente.",
   "Plugins_NoComponents": "Este complemento no tiene componentes registrados.",
   "QuickNav_EmptySubmenu": "(Vacío)",
+  "QuickNav_RetryFolder": "No se pudo leer la carpeta. Reintentar",
   "QuickNav_Loading": "(Cargando...)",
   "InlineSearch_QuickNavTooltip": "Navegación Rápida",
   "QuickSearch_LogoDragResetHint": "Clic para abrir el menú\nArrastra para mover\nClic derecho para restablecer la posición\nClic medio para alternar fijación",

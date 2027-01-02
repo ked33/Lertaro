@@ -780,6 +780,7 @@
   "Plugins_TypeDesc_IDynamicActionProvider": "동적 작업 제공자: 컨텍스트 메뉴 항목을 동적으로 로드합니다.",
   "Plugins_NoComponents": "이 플러그인에는 등록된 구성 요소가 없습니다.",
   "QuickNav_EmptySubmenu": "(비어 있음)",
+  "QuickNav_RetryFolder": "폴더를 읽을 수 없습니다. 다시 시도",
   "QuickNav_Loading": "(불러오는 중...)",
   "InlineSearch_QuickNavTooltip": "빠른 탐색",
   "QuickSearch_LogoDragResetHint": "클릭하여 메뉴 열기\n드래그하여 이동\n우클릭하여 위치 초기화\n가운데 클릭으로 고정 전환",

@@ -780,6 +780,7 @@
   "Plugins_TypeDesc_IDynamicActionProvider": "動態動作提供者：在搜尋結果右鍵選單中動態載入第三方選單或操作項。",
   "Plugins_NoComponents": "該外掛未註冊任何功能元件。",
   "QuickNav_EmptySubmenu": "(空)",
+  "QuickNav_RetryFolder": "讀取失敗，按一下重試",
   "QuickNav_Loading": "(載入中...)",
   "InlineSearch_QuickNavTooltip": "快速導航",
   "QuickSearch_LogoDragResetHint": "點選開啟選單\n拖動移動視窗\n右鍵重置位置\n中鍵切換置頂",

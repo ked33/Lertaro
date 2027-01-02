@@ -49,6 +49,10 @@
         </Setter>
     </Style>
 
+    <ItemsPanelTemplate x:Key="QuickNavFolderPanel">
+        <VirtualizingStackPanel/>
+    </ItemsPanelTemplate>
+
     <Style TargetType="{x:Type MenuItem}">
         <Setter Property="Height" Value="{x:Static services:UiMetrics.MenuItemHeight}"/>
         <Setter Property="Foreground" Value="{DynamicResource MenuText}"/>

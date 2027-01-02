@@ -9,6 +9,8 @@ namespace Lertaro.App.Services.ShellMenu.QuickNav;
 // root lives in a reusable window. ContextMenu creates a fresh Popup HWND per open.
 internal sealed class QuickNavigationSurface : MenuBase
 {
+    private FolderHover? _folders;
+    internal FolderHover Folders => _folders ??= new();
     internal event RoutedEventHandler? Opened;
     internal bool HasPendingOpenHandlers => Opened != null;
     internal event RoutedEventHandler? Closed;
@@ -19,6 +21,7 @@ internal sealed class QuickNavigationSurface : MenuBase
     internal QuickNavigationSurface()
     {
         Focusable = true;
+        MouseMove += (_, _) => _folders?.TrackPointer();
         FocusVisualStyle = null;
         KeyboardNavigation.SetDirectionalNavigation(this, KeyboardNavigationMode.Cycle);
         KeyboardNavigation.SetTabNavigation(this, KeyboardNavigationMode.Cycle);
@@ -38,6 +41,8 @@ internal sealed class QuickNavigationSurface : MenuBase
             }
             else
             {
+                _folders?.Cancel();
+                _folders = null;
                 foreach (var row in Items.OfType<System.Windows.Controls.MenuItem>())
                     if (row.IsSubmenuOpen) row.IsSubmenuOpen = false;
                 if (IsMouseCaptureWithin) System.Windows.Input.Mouse.Capture(null);

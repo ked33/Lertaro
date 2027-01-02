@@ -10,10 +10,11 @@ public static class MenuBuilder
 {
     public static IEnumerable<DynamicMenuItem> GetMenuItems(ISearchResult result, IntPtr hMenu, Provider provider)
     {
-        IconBitmapCache.EnsureIcons();
-
         if (hMenu == IntPtr.Zero)
+        {
+            IconBitmapCache.EnsureIcons();
             return MenuBuilderContentExtensions.BuildRootMenu(provider, result);
+        }
 
         if (provider.TryGetFolderPage(hMenu, out var folderPage) && folderPage != null)
             return FolderBrowseMenuBuilder.Build(folderPage.Path, folderPage.Offset, provider);
@@ -187,12 +188,13 @@ public static class MenuBuilder
             }
             if (string.IsNullOrWhiteSpace(folder.Path)) continue;
             // A configured folder is a navigation target. Resolve/check it only when used.
+            var target = UserPathResolver.Expand(folder.Path);
             items.Add(new DynamicMenuItem
             {
                 Text = GetDisplayName(folder.Path, folder.Name),
                 ShortcutHint = FolderCascaderPlugin.NormalizeShortcut(folder.ShortcutKey),
                 HasSubMenu = true,
-                SubMenuHandle = provider.AllocateHandle(UserPathResolver.Expand(folder.Path)),
+                SubMenuHandle = provider.AllocateHandle(target), BrowseDirectory = target,
                 IsPathAvailable = true
             });
         }

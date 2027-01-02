@@ -1,4 +1,4 @@
-using System.IO;
+using Lertaro.PluginSdk.Helpers;
 
 namespace Lertaro.Plugins.FolderCascader.Navigation;
 
@@ -8,41 +8,17 @@ namespace Lertaro.Plugins.FolderCascader.Navigation;
 internal sealed class FolderBrowseSnapshot
 {
     internal const int PageSize = 100;
-    private readonly IReadOnlyList<FolderBrowseEntry> _entries;
+    private readonly IReadOnlyList<FolderEntry> _entries;
 
-    private FolderBrowseSnapshot(IReadOnlyList<FolderBrowseEntry> entries) => _entries = entries;
+    private FolderBrowseSnapshot(IReadOnlyList<FolderEntry> entries) => _entries = entries;
 
     internal int Count => _entries.Count;
 
-    internal IReadOnlyList<FolderBrowseEntry> GetPage(int offset) =>
+    internal IReadOnlyList<FolderEntry> GetPage(int offset) =>
         offset < 0 || offset >= _entries.Count
-            ? Array.Empty<FolderBrowseEntry>()
+            ? Array.Empty<FolderEntry>()
             : _entries.Skip(offset).Take(PageSize).ToList();
 
-    internal static FolderBrowseSnapshot Load(string path)
-    {
-        var directories = Directory.GetDirectories(path)
-            .Where(IsVisible)
-            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
-            .Select(path => new FolderBrowseEntry(path, IsDirectory: true));
-        var files = Directory.GetFiles(path)
-            .Where(IsVisible)
-            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
-            .Select(path => new FolderBrowseEntry(path, IsDirectory: false));
-        return new FolderBrowseSnapshot(directories.Concat(files).ToList());
-    }
-
-    private static bool IsVisible(string path)
-    {
-        try
-        {
-            return (File.GetAttributes(path) & (FileAttributes.Hidden | FileAttributes.System)) == 0;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+    internal static FolderBrowseSnapshot Load(string path) =>
+        new(FolderEntry.Read(path));
 }
-
-internal sealed record FolderBrowseEntry(string Path, bool IsDirectory);

@@ -41,17 +41,18 @@ internal static class FolderBrowseMenuBuilder
         var page = snapshot.GetPage(offset);
         foreach (var entry in page)
         {
+            var child = Path.Join(path, entry.Name);
             items.Add(entry.IsDirectory
                 ? new DynamicMenuItem
                 {
-                    Text = Path.GetFileName(entry.Path),
+                    Text = entry.Name,
                     HasSubMenu = true,
-                    SubMenuHandle = provider.AllocateHandle(entry.Path), IsPathAvailable = true
+                    SubMenuHandle = provider.AllocateHandle(child), BrowseDirectory = child, IsPathAvailable = true
                 }
                 : new DynamicMenuItem
                 {
-                    Text = Path.GetFileName(entry.Path),
-                    CommandId = provider.AllocateCommand(entry.Path), IsPathAvailable = true
+                    Text = entry.Name,
+                    CommandId = provider.AllocateCommand(child), IsPathAvailable = true
                 });
         }
 

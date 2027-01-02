@@ -20,6 +20,8 @@ public sealed class MenuBuilderAddFolderItemsTests
         MenuBuilder.AddFolderItems(root, [folder], [], provider);
         MenuBuilder.AddFolderItems(children, [folder], ["Tools"], provider);
 
+        Assert.IsNull(root.Single().BrowseDirectory);
+        Assert.AreEqual(dir.Path, children.Single().BrowseDirectory);
         Assert.AreEqual("", root.Single().ShortcutHint);
         Assert.AreEqual("E", children.Single().ShortcutHint);
         Assert.AreEqual("Projects", children.Single().Text);

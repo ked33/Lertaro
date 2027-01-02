@@ -67,7 +67,8 @@ internal static class QuickNavigationMenuKeyHandler
 
     internal static bool TryInvokeShortcut(ItemsControl scope, Key key, ModifierKeys modifiers, bool isRepeat)
     {
-        if (modifiers != ModifierKeys.None || key < Key.A || key > Key.Z) return false;
+        // Physical entries have no letter shortcuts. Skip the entire snapshot.
+        if (scope is FolderMenuItem || modifiers != ModifierKeys.None || key < Key.A || key > Key.Z) return false;
         var letter = ((char)('A' + (int)key - (int)Key.A)).ToString();
         MenuItem? match = null;
         foreach (var candidate in scope.Items.OfType<MenuItem>())
@@ -132,6 +133,11 @@ internal static class QuickNavigationMenuKeyHandler
         }
         if (menuItem.IsFocused)
         {
+            if (menuItem is FolderMenuItem folder && folder.HandleKey(e.Key))
+            {
+                e.Handled = true;
+                return;
+            }
             if (e.Key == System.Windows.Input.Key.Down)
             {
                 if (NavigateToSibling(menuItem, forward: true)) { menuItem.IsSubmenuOpen = false; e.Handled = true; }
@@ -146,7 +152,7 @@ internal static class QuickNavigationMenuKeyHandler
                 e.Handled = true;
             }
         }
-        else if (menuItem.IsSubmenuOpen && item.HasSubMenu && item.SubMenuHandle != IntPtr.Zero)
+        else if (menuItem is not FolderMenuItem && menuItem.IsSubmenuOpen && item.HasSubMenu && item.SubMenuHandle != IntPtr.Zero)
         {
             if (System.Windows.Input.Keyboard.FocusedElement is MenuItem focused && menuItem.Items.Contains(focused))
             {

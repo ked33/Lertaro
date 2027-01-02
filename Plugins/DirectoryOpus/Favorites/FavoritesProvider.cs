@@ -4,6 +4,7 @@ using System.IO;
 using Lertaro.PluginSdk.Abstractions;
 using Lertaro.PluginSdk.Abstractions.Plugins;
 using Lertaro.PluginSdk.Abstractions.Plugins.WindowAdapters;
+using Lertaro.PluginSdk.Helpers;
 using Lertaro.PluginSdk.Services;
 
 namespace Lertaro.Plugins.DirectoryOpus.Favorites;
@@ -101,6 +102,8 @@ public class FavoritesProvider : IQuickNavigationProvider
                 SubMenuHandle = AllocateHandle(node),
                 HBitmapItem = node.Children != null ? FavoritesIcon.GetMenuGroupHBitmap() : IntPtr.Zero,
                 // A <folder> has no target of its own; a favorited directory does.
+                BrowseDirectory = node.Children == null ? node.Path : null,
+                IsPathAvailable = node.Children == null && !string.IsNullOrEmpty(node.Path),
                 IsActionable = node.Children == null
             };
         }
@@ -114,25 +117,19 @@ public class FavoritesProvider : IQuickNavigationProvider
         var items = new List<DynamicMenuItem>();
         try
         {
-            var subDirs = Directory.GetDirectories(path)
-                .Where(IsVisible)
-                .OrderBy(d => d, StringComparer.OrdinalIgnoreCase);
-            var subFiles = Directory.GetFiles(path)
-                .Where(IsVisible)
-                .OrderBy(f => f, StringComparer.OrdinalIgnoreCase);
-
-            foreach (var dir in subDirs)
+            foreach (var entry in FolderEntry.Read(path))
             {
-                items.Add(new DynamicMenuItem
-                {
-                    Text = Path.GetFileName(dir),
-                    HasSubMenu = true,
-                    SubMenuHandle = AllocateHandle(new FavoritesNode { Path = dir })
-                });
-            }
-            foreach (var file in subFiles)
-            {
-                items.Add(new DynamicMenuItem { Text = Path.GetFileName(file), CommandId = AllocateCommand(file) });
+                var child = Path.Join(path, entry.Name);
+                items.Add(entry.IsDirectory
+                    ? new DynamicMenuItem
+                    {
+                        Text = entry.Name, HasSubMenu = true, IsPathAvailable = true,
+                        SubMenuHandle = AllocateHandle(new FavoritesNode { Path = child }), BrowseDirectory = child
+                    }
+                    : new DynamicMenuItem
+                    {
+                        Text = entry.Name, CommandId = AllocateCommand(child), IsPathAvailable = true
+                    });
             }
         }
         catch
@@ -151,12 +148,6 @@ public class FavoritesProvider : IQuickNavigationProvider
         }
 
         return items;
-    }
-
-    private static bool IsVisible(string path)
-    {
-        try { return (File.GetAttributes(path) & (FileAttributes.Hidden | FileAttributes.System)) == 0; }
-        catch { return false; }
     }
 
     public void ExecuteCommand(ISearchResult result, uint commandId, IntPtr ownerHwnd)

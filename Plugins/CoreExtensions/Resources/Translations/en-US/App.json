@@ -780,6 +780,7 @@
   "Plugins_TypeDesc_IDynamicActionProvider": "Dynamic Action Provider: Loads third-party context menu actions dynamically.",
   "Plugins_NoComponents": "This plugin has no registered components.",
   "QuickNav_EmptySubmenu": "(Empty)",
+  "QuickNav_RetryFolder": "Could not read folder. Retry",
   "QuickNav_Loading": "(Loading...)",
   "InlineSearch_QuickNavTooltip": "Quick Navigation",
   "QuickSearch_LogoDragResetHint": "Click to open menu\nDrag to move\nRight-click to reset position\nMiddle-click to toggle pin",

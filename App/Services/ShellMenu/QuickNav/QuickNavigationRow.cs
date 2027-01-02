@@ -51,18 +51,20 @@ internal sealed class QuickNavigationRow
             Execute?.Invoke(true);
         }), handledEventsToo: true);
 
-        if (!hasChildren)
-        {
-            row.Click += (_, e) => { if (e.Source == row) Execute?.Invoke(false); };
-            return;
-        }
+        if (!hasChildren || row is FolderMenuItem)
+            row.Click += (_, e) => { if (e.Source == row && !row.HasItems) Execute?.Invoke(false); };
+        if (!hasChildren && row is not FolderMenuItem) return;
 
-        row.Items.Add(new MenuItem { IsEnabled = false });
-        row.SubmenuOpened += (_, e) => { if (e.OriginalSource == row) LoadChildren?.Invoke(); };
-        QuickNavigationSubmenuKeepAlive.Attach(row, menu);
+        if (row is not FolderMenuItem)
+        {
+            row.Items.Add(new MenuItem { IsEnabled = false });
+            row.SubmenuOpened += (_, e) => { if (e.OriginalSource == row) LoadChildren?.Invoke(); };
+            QuickNavigationSubmenuKeepAlive.Attach(row, menu);
+        }
         row.AddHandler(UIElement.PreviewMouseLeftButtonUpEvent, new MouseButtonEventHandler((_, e) =>
         {
             if (QuickNavigationMenu.FindVisualParent<MenuItem>(e.OriginalSource as DependencyObject) != row) return;
+            if (!row.HasItems) return;
             e.Handled = true;
             Execute?.Invoke(false);
         }), handledEventsToo: true);
@@ -70,8 +72,13 @@ internal sealed class QuickNavigationRow
 
     private static readonly SemaphoreSlim IconSlots = new(4);
     private bool _cacheHit;
+    private CancellationTokenSource? _iconRequest;
+    private static readonly Lazy<System.Windows.Media.ImageSource> FolderIcon = new(() =>
+        VectorIconFactory.Create("M1,3 L7,3 9,5 17,5 17,15 1,15 Z", "#E6B548"));
+    private static readonly Lazy<System.Windows.Media.ImageSource> DocumentIcon = new(() =>
+        VectorIconFactory.Create("M3,1 L11,1 15,5 15,17 3,17 Z M10,2 L10,6 14,6 Z", "#929AA7"));
 
-    internal void SetIcon(MenuItem row, DynamicMenuItem item, string? path)
+    internal void SetIcon(MenuItem row, DynamicMenuItem item, string? path, bool visibleOnly = false)
     {
         _cacheHit = false;
         if (item.HBitmapItem != IntPtr.Zero)
@@ -103,25 +110,42 @@ internal sealed class QuickNavigationRow
 
         var source = ShellIconHelper.GetCachedPathIcon(path, item.HasSubMenu, out var needsLoad);
         _cacheHit = !needsLoad;
+        if (visibleOnly && source == null)
+            source = item.HasSubMenu ? FolderIcon.Value : DocumentIcon.Value;
         // Reset removes pending images. The remaining control can be rebound in place.
         if (row.Icon is not Image image) row.Icon = image = new Image();
         if (!ReferenceEquals(image.Source, source)) image.Source = source;
-        if (needsLoad) LoadIcon(new WeakReference<Image>(image), path, item.HasSubMenu);
+        if (needsLoad && !visibleOnly) LoadIcon(new(image), path, item.HasSubMenu);
+    }
+
+    internal void UpdateVisibleIcon(FolderMenuItem row, bool visible)
+    {
+        if (!visible)
+        {
+            _iconRequest?.Cancel();
+            _iconRequest?.Dispose();
+            _iconRequest = null;
+        }
+        else if (!_cacheHit && _iconRequest == null && row.Icon is Image image)
+        {
+            _iconRequest = new();
+            LoadIcon(new(image), row.Target, row.HasItems, _iconRequest.Token);
+        }
     }
 
     // A pending image is never reused. A late response cannot paint a different folder
     // or hold the popup alive while the shell waits for a remote drive.
-    private static void LoadIcon(WeakReference<Image> target, string path, bool isDirectory)
+    private static void LoadIcon(WeakReference<Image> target, string path, bool isDirectory, CancellationToken token = default)
     {
         _ = LazyBackgroundLoader.Start(IconSlots, () =>
         {
-            if (!target.TryGetTarget(out _)) return Task.CompletedTask;
+            if (token.IsCancellationRequested || !target.TryGetTarget(out _)) return Task.CompletedTask;
             var icon = ShellIconHelper.GetCachedPathIcon(path, isDirectory, out var needsLoad);
             if (needsLoad) icon = ShellIconHelper.GetIconForPath(path, isDirectory);
             if (icon != null)
                 LazyBackgroundLoader.ApplyOnUiThread(() =>
                 {
-                    if (target.TryGetTarget(out var image)) image.Source = icon;
+                    if (!token.IsCancellationRequested && target.TryGetTarget(out var image)) image.Source = icon;
                 });
             return Task.CompletedTask;
         });
@@ -130,6 +154,7 @@ internal sealed class QuickNavigationRow
     internal void Reset(MenuItem row)
     {
         _cancelPress();
+        if (row is FolderMenuItem folder) UpdateVisibleIcon(folder, false);
         Execute = null;
         OpenFolder = null;
         LoadChildren = null;

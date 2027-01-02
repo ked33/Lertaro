@@ -104,6 +104,11 @@ public class DynamicMenuItem
     /// <summary>Navigation eligibility from provider metadata; null asks the host to check. True is revalidated on execution.</summary>
     public bool? IsPathAvailable { get; set; }
     /// <summary>
+    /// Opt in to host-side browsing of a physical directory. The original submenu
+    /// handle remains available for virtual paths and hosts without this feature.
+    /// </summary>
+    public string? BrowseDirectory { get; set; }
+    /// <summary>
     /// Whether clicking/Enter on this item executes anything. Default: true. Set false for a pure
     /// category/group node (no real target of its own) so it can only be drilled into via its submenu
     /// (hover/keyboard-focus/right-arrow) -- a click on it does nothing instead of closing the host menu.

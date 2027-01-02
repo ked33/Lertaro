@@ -38,7 +38,8 @@ public static class ShellEnumerator
                     {
                         Text = name,
                         HasSubMenu = true,
-                        SubMenuHandle = provider.AllocateHandle(p),
+                        SubMenuHandle = provider.AllocateHandle(p), BrowseDirectory = p,
+                        IsPathAvailable = System.IO.Path.IsPathFullyQualified(p) ? true : null,
                         HBitmapItem = IntPtr.Zero
                     });
                 }
