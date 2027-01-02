@@ -153,7 +153,9 @@ public static class InlineSearchNavigator
     private static void OpenPathFromInline(this Lertaro.App.InlineSearchWindow window, string path, bool asAdmin, bool? isDir, bool forceRealOpen = false)
     {
         var tracker = window.Manager.ExplorerTracker;
-        if (!forceRealOpen && !asAdmin && isDir.HasValue && path != "__SHOW_MORE__" && tracker.ActiveInlineAdapter != null && tracker.ActiveHwnd != IntPtr.Zero && App.HookClient?.IsConnected == true
+        if (!forceRealOpen && !asAdmin && isDir.HasValue && path != "__SHOW_MORE__"
+            && tracker.ActiveInlineAdapter?.HandlesInlineResult(isDir.Value) == true
+            && tracker.ActiveHwnd != IntPtr.Zero && App.HookClient?.IsConnected == true
             && !OpeningAFolderBelongsToTheFileManager(tracker.IsDesktop, isDir == true, UserSettings.Load().DefaultFileManager))
         {
             // Captured once here, before HideWindow(), and reused below instead of reading

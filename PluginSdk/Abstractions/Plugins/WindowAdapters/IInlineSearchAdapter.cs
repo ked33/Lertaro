@@ -26,6 +26,12 @@ public interface IInlineSearchAdapter : IPluginComponent
     string? GetSearchScope(IntPtr hwnd);
 
     /// <summary>
+    /// Return false to let the App open an inline search result directly, skipping ExecuteItem.
+    /// Quick Navigation and explicit locate actions use their own routes.
+    /// </summary>
+    bool HandlesInlineResult(bool isDirectory) => true;
+
+    /// <summary>
     /// Defines the action when a search result item is clicked or executed.
     /// Returns true if the action was successfully handled, false otherwise.
     /// </summary>

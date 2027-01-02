@@ -37,6 +37,9 @@ public sealed class ArkeInlineSearchAdapter : IQuickNavigationTabAdapter, IFolde
     public string? GetSearchScope(IntPtr hwnd) =>
         GetSearchScopeCore(hwnd, ArkeIpcClient.QueryState);
 
+    // Arke's open request only selects files in their parent. Let the App launch them instead.
+    public bool HandlesInlineResult(bool isDirectory) => isDirectory;
+
     public bool ExecuteItem(IntPtr hwnd, string path, string searchInput) =>
         ExecuteItemCore(hwnd, path, ArkeIpcClient.SendOpen);
 
